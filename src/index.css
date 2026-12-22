@@ -1,0 +1,219 @@
+@import "tailwindcss";
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    user-select: none;
+  }
+}
+
+/* ============================================================================
+   Hand-Drawn Custom Cursors (Hotspot aligned to exact drawing tip!)
+   Applied to container + interactive elements except resize handles
+   ============================================================================ */
+
+/* 1. Hand-Drawn Sketch Wooden Pencil (tip at 3, 29) */
+.cursor-theme-pencil,
+.cursor-theme-pencil button,
+.cursor-theme-pencil input,
+.cursor-theme-pencil textarea,
+.cursor-theme-pencil select,
+.cursor-theme-pencil label,
+.cursor-theme-pencil [contenteditable="true"],
+.cursor-theme-pencil .cursor-pointer,
+.cursor-theme-pencil .cursor-grab {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cg stroke='%23231b12' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3C!-- Eraser --%3E%3Cpath d='M23.5 3.2 L28.8 8.5 L26.1 11.2 L20.8 5.9 Z' fill='%23f497a9'/%3E%3C!-- Ferrule metal band --%3E%3Cpath d='M20.8 5.9 L26.1 11.2 L24.2 13.1 L18.9 7.8 Z' fill='%23d6d3cd'/%3E%3C!-- Yellow wooden pencil body --%3E%3Cpath d='M18.9 7.8 L24.2 13.1 L11.4 25.9 L6.1 20.6 Z' fill='%23f6c945'/%3E%3C!-- Hand-drawn wood ridge line --%3E%3Cpath d='M21.4 10.4 L8.7 23.1' stroke='%23c8961e' stroke-width='1.1'/%3E%3C!-- Sharpened wood cone --%3E%3Cpath d='M6.1 20.6 L11.4 25.9 L3.2 28.8 Z' fill='%23f3d5a5'/%3E%3C!-- Graphite tip --%3E%3Cpath d='M4.7 25.2 L6.8 27.3 L3.2 28.8 Z' fill='%23231b12'/%3E%3C/g%3E%3C/svg%3E") 3 29, auto !important;
+}
+
+/* 2. Vintage Fountain Pen Nib (tip at 3, 29) */
+.cursor-theme-fountain,
+.cursor-theme-fountain button,
+.cursor-theme-fountain input,
+.cursor-theme-fountain textarea,
+.cursor-theme-fountain select,
+.cursor-theme-fountain label,
+.cursor-theme-fountain [contenteditable="true"],
+.cursor-theme-fountain .cursor-pointer,
+.cursor-theme-fountain .cursor-grab {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cg stroke='%231c1917' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M24.2 3.2 L28.8 7.8 L17.6 19.0 L13.0 14.4 Z' fill='%23292524'/%3E%3Cpath d='M13.0 14.4 L17.6 19.0 L11.8 26.2 L3.0 29.0 L5.8 20.2 Z' fill='%23eab308'/%3E%3Cline x1='3.2' y1='28.8' x2='9.6' y2='22.4' stroke='%231c1917' stroke-width='1.3'/%3E%3Ccircle cx='10.3' cy='21.7' r='1.2' fill='%231c1917'/%3E%3C/g%3E%3C/svg%3E") 3 29, auto !important;
+}
+
+/* 3. Pastel Studio Marker (tip at 3, 28) */
+.cursor-theme-marker,
+.cursor-theme-marker button,
+.cursor-theme-marker input,
+.cursor-theme-marker textarea,
+.cursor-theme-marker select,
+.cursor-theme-marker label,
+.cursor-theme-marker [contenteditable="true"],
+.cursor-theme-marker .cursor-pointer,
+.cursor-theme-marker .cursor-grab {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cg stroke='%23221c18' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M22.5 3.5 L28.5 9.5 L13.5 24.5 L7.5 18.5 Z' fill='%23faf7f2'/%3E%3Cpath d='M19.5 6.5 L25.5 12.5 L16.5 21.5 L10.5 15.5 Z' fill='%23fb923c'/%3E%3Cpath d='M7.5 18.5 L13.5 24.5 L9.5 26.5 L5.5 22.5 Z' fill='%2344403c'/%3E%3Cpath d='M5.5 22.5 L9.5 26.5 L3.2 28.5 L3.8 24.5 Z' fill='%23f97316'/%3E%3C/g%3E%3C/svg%3E") 3 28, auto !important;
+}
+
+/* 4. Minimal Precision Ink Dot (center at 12, 12) */
+.cursor-theme-inkdot,
+.cursor-theme-inkdot button,
+.cursor-theme-inkdot input,
+.cursor-theme-inkdot textarea,
+.cursor-theme-inkdot select,
+.cursor-theme-inkdot label,
+.cursor-theme-inkdot [contenteditable="true"],
+.cursor-theme-inkdot .cursor-pointer,
+.cursor-theme-inkdot .cursor-grab {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='7.5' fill='rgba(255,248,220,0.35)' stroke='%23231b12' stroke-width='1.5'/%3E%3Ccircle cx='12' cy='12' r='2.2' fill='%23231b12'/%3E%3C/svg%3E") 12 12, auto !important;
+}
+
+/* Always preserve native directional resize cursors on window resize edges! */
+.resize-edge-ns {
+  cursor: ns-resize !important;
+}
+.resize-edge-ew {
+  cursor: ew-resize !important;
+}
+.resize-edge-nwse {
+  cursor: nwse-resize !important;
+}
+.resize-edge-nesw {
+  cursor: nesw-resize !important;
+}
+.cursor-crosshair-override {
+  cursor: crosshair !important;
+}
+
+/* Electron frameless drag regions */
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Editable block typography & placeholders */
+.editable-block {
+  user-select: text;
+  outline: none;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+
+.editable-block:empty::before {
+  content: attr(data-placeholder);
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.editable-block code {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.84em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.085);
+}
+
+/* Tactile Sticky Note Paper Body */
+.sticky-paper {
+  position: relative;
+  border-radius: 2px 3px 22px 3px;
+  box-shadow:
+    0 1px 2px rgba(25, 18, 8, 0.10),
+    0 10px 22px -6px rgba(25, 18, 8, 0.22),
+    0 20px 32px -14px rgba(25, 18, 8, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.05);
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.sticky-paper::after {
+  content: '';
+  position: absolute;
+  right: 9px;
+  bottom: 7px;
+  width: 48%;
+  height: 18px;
+  background: rgba(0, 0, 0, 0.26);
+  filter: blur(7px);
+  transform: skewX(16deg) rotate(5.5deg);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.paper-curl {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 26px;
+  height: 26px;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    var(--paper-fold, rgba(0, 0, 0, 0.12)) 0%,
+    rgba(255, 255, 255, 0.55) 47%,
+    transparent 51%
+  );
+  border-top-left-radius: 5px;
+  box-shadow: -2px -2px 5px rgba(0, 0, 0, 0.10);
+}
+
+.paper-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.038'/%3E%3C/svg%3E");
+}
+
+.tape-serrated {
+  clip-path: polygon(
+    2% 0%, 98% 0%,
+    100% 14%, 97.5% 28%, 100% 42%, 97.5% 57%, 100% 71%, 97.5% 86%, 100% 100%,
+    2% 100%,
+    0% 86%, 2.5% 71%, 0% 57%, 2.5% 42%, 0% 28%, 2.5% 14%
+  );
+}
+
+.corkboard-surface {
+  background-color: #8b6340;
+  background-image:
+    radial-gradient(rgba(52, 32, 14, 0.18) 1.2px, transparent 1.2px),
+    radial-gradient(rgba(255, 232, 198, 0.14) 1px, transparent 1.2px),
+    linear-gradient(145deg, #9a6f49 0%, #7d5636 52%, #6d4a2d 100%);
+  background-size: 16px 16px, 22px 22px, 100% 100%;
+  background-position: 0 0, 9px 11px, 0 0;
+}
+
+.darkdesk-surface {
+  background-color: #161514;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(160deg, #1d1b19 0%, #131211 100%);
+  background-size: 22px 22px, 100% 100%;
+}
+
+.minimal-surface {
+  background-color: #f6f4ef;
+  background-image:
+    radial-gradient(rgba(30, 25, 18, 0.07) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.note-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.note-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.note-scroll::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.16);
+  border-radius: 999px;
+}
+.note-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}

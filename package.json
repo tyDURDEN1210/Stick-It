@@ -1,0 +1,76 @@
+{
+  "name": "stick-it",
+  "productName": "Stick-It",
+  "version": "1.0.0",
+  "description": "Tactile taped sticky notes for Windows with always-on-top pinning, custom RGB colors, Notion block editor, and two-way Notion sync",
+  "author": "Ash",
+  "license": "MIT",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "icon": "node scripts/generate-icon.mjs",
+    "dev:vite": "vite --port 5179 --strictPort",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/main.cjs && esbuild electron/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-electron/preload.cjs",
+    "dev": "npm run build:electron && concurrently -k -n VITE,ELECTRON \"npm run dev:vite\" \"wait-on http://localhost:5179 && cross-env VITE_DEV_SERVER_URL=http://localhost:5179 electron .\"",
+    "build": "node scripts/generate-icon.mjs && tsc --noEmit && vite build && npm run build:electron",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win nsis portable --publish never"
+  },
+  "build": {
+    "appId": "com.ash.stickit",
+    "productName": "Stick-It",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Stick-It",
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-Portable-${version}.${ext}"
+    }
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^36.3.2",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.4",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "wait-on": "^8.0.3"
+  }
+}

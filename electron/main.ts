@@ -1,0 +1,1170 @@
+import {
+  app,
+  BrowserWindow,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  screen,
+  shell,
+  Tray,
+} from 'electron';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  createDefaultNotes,
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_COLOR_SPECS,
+  DEFAULT_FONT_SIZE,
+  DEFAULT_TOPICS,
+} from '../src/constants/themes';
+import {
+  AppSettings,
+  AppStateData,
+  ColorSizeMemory,
+  CustomColorSpec,
+  NoteBounds,
+  NotionSettings,
+  StickyNote,
+  Topic,
+} from '../src/types';
+import {
+  createStickyNotesDatabase,
+  performTwoWayNotionSync,
+  testNotionConnection,
+} from './notionSync';
+
+const ROLLED_UP_HEIGHT = 104;
+const MIN_NOTE_WIDTH = 240;
+const MIN_NOTE_HEIGHT = 180;
+const DEFAULT_NOTE_WIDTH = 355;
+const DEFAULT_NOTE_HEIGHT = 425;
+const STYLE_POPUP_WIDTH = 278;
+const STYLE_POPUP_HEIGHT = 490;
+
+let hubWindow: BrowserWindow | null = null;
+const noteWindows = new Map<string, BrowserWindow>();
+let stylePopupWindow: BrowserWindow | null = null;
+let stylePopupNoteId: string | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let syncTimer: NodeJS.Timeout | null = null;
+let debouncedPushTimer: NodeJS.Timeout | null = null;
+let syncInFlight = false;
+
+function getStorePath(): string {
+  const newPath = path.join(app.getPath('userData'), 'stick-it-state.json');
+  if (!fs.existsSync(newPath)) {
+    try {
+      const legacySameDir = path.join(app.getPath('userData'), 'papertape-state.json');
+      const legacyOldApp = path.join(
+        app.getPath('appData'),
+        'notetape-sticky-notes',
+        'papertape-state.json'
+      );
+      if (fs.existsSync(legacySameDir)) {
+        fs.copyFileSync(legacySameDir, newPath);
+      } else if (fs.existsSync(legacyOldApp)) {
+        fs.mkdirSync(path.dirname(newPath), { recursive: true });
+        fs.copyFileSync(legacyOldApp, newPath);
+      }
+    } catch {
+      // ignore migration errors
+    }
+  }
+  return newPath;
+}
+
+function loadInitialState(): AppStateData {
+  try {
+    const file = getStorePath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as Partial<AppStateData>;
+      return {
+        notes:
+          Array.isArray(parsed.notes) && parsed.notes.length > 0
+            ? parsed.notes
+            : createDefaultNotes(),
+        topics:
+          Array.isArray(parsed.topics) && parsed.topics.length > 0
+            ? parsed.topics
+            : DEFAULT_TOPICS,
+        colors:
+          Array.isArray(parsed.colors) && parsed.colors.length > 0
+            ? parsed.colors
+            : DEFAULT_COLOR_SPECS,
+        colorSizes:
+          parsed.colorSizes && typeof parsed.colorSizes === 'object' ? parsed.colorSizes : {},
+        settings: {
+          ...DEFAULT_APP_SETTINGS,
+          ...(parsed.settings || {}),
+        },
+        hubTheme: parsed.hubTheme || 'corkboard',
+        notion: {
+          apiKey: parsed.notion?.apiKey || '',
+          databaseId: parsed.notion?.databaseId || '',
+          databaseName: parsed.notion?.databaseName || '',
+          syncMode: parsed.notion?.syncMode || 'category-notebook',
+          autoSync: parsed.notion?.autoSync ?? true,
+          syncIntervalSec: parsed.notion?.syncIntervalSec || 45,
+          lastSyncAt: parsed.notion?.lastSyncAt,
+          lastSyncStatus: 'idle',
+          lastSyncMessage: parsed.notion?.lastSyncMessage,
+        },
+      };
+    }
+  } catch (e) {
+    console.error('Failed to load state, using defaults:', e);
+  }
+
+  return {
+    notes: createDefaultNotes(),
+    topics: DEFAULT_TOPICS,
+    colors: DEFAULT_COLOR_SPECS,
+    colorSizes: {},
+    settings: { ...DEFAULT_APP_SETTINGS },
+    hubTheme: 'corkboard',
+    notion: {
+      apiKey: '',
+      databaseId: '',
+      databaseName: '',
+      syncMode: 'category-notebook',
+      autoSync: true,
+      syncIntervalSec: 45,
+      lastSyncStatus: 'idle',
+    },
+  };
+}
+
+let appState: AppStateData = {
+  notes: [],
+  topics: DEFAULT_TOPICS,
+  colors: DEFAULT_COLOR_SPECS,
+  colorSizes: {},
+  settings: { ...DEFAULT_APP_SETTINGS },
+  hubTheme: 'corkboard',
+  notion: {
+    apiKey: '',
+    databaseId: '',
+    autoSync: true,
+    syncIntervalSec: 45,
+  },
+};
+
+function persistState(): void {
+  try {
+    fs.writeFileSync(getStorePath(), JSON.stringify(appState, null, 2), 'utf-8');
+  } catch (e) {
+    console.error('Failed to persist state:', e);
+  }
+}
+
+function broadcastState(): void {
+  if (hubWindow && !hubWindow.isDestroyed()) {
+    hubWindow.webContents.send('state:updated', appState);
+  }
+  for (const [, win] of noteWindows) {
+    if (!win.isDestroyed()) {
+      win.webContents.send('state:updated', appState);
+    }
+  }
+  if (stylePopupWindow && !stylePopupWindow.isDestroyed()) {
+    stylePopupWindow.webContents.send('state:updated', appState);
+  }
+  rebuildTrayMenu();
+}
+
+function getAppUrl(hashRoute: string): string {
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devUrl) {
+    return `${devUrl}/#${hashRoute}`;
+  }
+  const indexHtml = path.join(__dirname, '..', 'dist', 'index.html');
+  return `${pathToFileURL(indexHtml).toString()}#${hashRoute}`;
+}
+
+function getPreloadPath(): string {
+  return path.join(__dirname, 'preload.cjs');
+}
+
+function getPreferredSizeForColor(colorId: string, fallback?: Partial<NoteBounds>): ColorSizeMemory {
+  const remembered = appState.colorSizes?.[colorId];
+  if (remembered && remembered.width >= MIN_NOTE_WIDTH && remembered.height >= MIN_NOTE_HEIGHT) {
+    return { width: remembered.width, height: remembered.height };
+  }
+  return {
+    width: Math.max(MIN_NOTE_WIDTH, fallback?.width || DEFAULT_NOTE_WIDTH),
+    height: Math.max(MIN_NOTE_HEIGHT, fallback?.height || DEFAULT_NOTE_HEIGHT),
+  };
+}
+
+function recordColorSize(colorId: string, width: number, height: number): void {
+  if (width < MIN_NOTE_WIDTH || height < MIN_NOTE_HEIGHT) return;
+  appState.colorSizes = {
+    ...appState.colorSizes,
+    [colorId]: {
+      width: Math.round(width),
+      height: Math.round(height),
+    },
+  };
+}
+
+function computeStylePopupBoundsForNote(noteId: string): {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} | null {
+  const noteWin = noteWindows.get(noteId);
+  if (!noteWin || noteWin.isDestroyed()) return null;
+  const nb = noteWin.getBounds();
+  const display = screen.getDisplayMatching(nb);
+  const wa = display.workArea;
+
+  // Dock right outside the sticky note's right edge (or left edge if near right monitor boundary)
+  let x = nb.x + nb.width + 6;
+  if (x + STYLE_POPUP_WIDTH > wa.x + wa.width) {
+    x = Math.max(wa.x + 8, nb.x - STYLE_POPUP_WIDTH - 6);
+  }
+  const y = Math.max(
+    wa.y + 8,
+    Math.min(nb.y + 12, wa.y + wa.height - STYLE_POPUP_HEIGHT - 8)
+  );
+
+  return {
+    x,
+    y,
+    width: STYLE_POPUP_WIDTH,
+    height: STYLE_POPUP_HEIGHT,
+  };
+}
+
+function closeStylePopupWindow(): void {
+  stylePopupNoteId = null;
+  if (stylePopupWindow && !stylePopupWindow.isDestroyed()) {
+    stylePopupWindow.close();
+  }
+  stylePopupWindow = null;
+}
+
+function toggleStylePopupForNote(noteId: string): void {
+  if (stylePopupWindow && !stylePopupWindow.isDestroyed() && stylePopupNoteId === noteId) {
+    closeStylePopupWindow();
+    return;
+  }
+
+  const popupBounds = computeStylePopupBoundsForNote(noteId);
+  if (!popupBounds) return;
+
+  stylePopupNoteId = noteId;
+
+  if (stylePopupWindow && !stylePopupWindow.isDestroyed()) {
+    stylePopupWindow.setBounds(popupBounds);
+    stylePopupWindow.loadURL(getAppUrl(`/style/${noteId}`));
+    stylePopupWindow.show();
+    stylePopupWindow.focus();
+    return;
+  }
+
+  stylePopupWindow = new BrowserWindow({
+    ...popupBounds,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: getPreloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  stylePopupWindow.setAlwaysOnTop(true, 'floating');
+  stylePopupWindow.loadURL(getAppUrl(`/style/${noteId}`));
+
+  stylePopupWindow.on('closed', () => {
+    stylePopupWindow = null;
+    stylePopupNoteId = null;
+  });
+}
+
+function repositionStylePopupIfAttached(noteId: string): void {
+  if (stylePopupNoteId !== noteId || !stylePopupWindow || stylePopupWindow.isDestroyed()) {
+    return;
+  }
+  const nextBounds = computeStylePopupBoundsForNote(noteId);
+  if (nextBounds) {
+    stylePopupWindow.setBounds(nextBounds);
+  }
+}
+
+function createStickyTrayIcon(): Electron.NativeImage {
+  const size = 16;
+  const buf = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = (y * size + x) * 4;
+      const isTape = y >= 0 && y <= 3 && x >= 5 && x <= 10;
+      const isPaper = y >= 2 && y <= 14 && x >= 1 && x <= 14 && !(x + y > 25);
+      const isFold = y >= 11 && x >= 11 && x + y <= 25;
+
+      if (isTape) {
+        buf[idx] = 215;
+        buf[idx + 1] = 242;
+        buf[idx + 2] = 250;
+        buf[idx + 3] = 245;
+      } else if (isFold) {
+        buf[idx] = 45;
+        buf[idx + 1] = 195;
+        buf[idx + 2] = 235;
+        buf[idx + 3] = 255;
+      } else if (isPaper) {
+        const isLine = (y === 6 || y === 9 || y === 12) && x >= 3 && x <= 11;
+        if (isLine) {
+          buf[idx] = 40;
+          buf[idx + 1] = 145;
+          buf[idx + 2] = 185;
+          buf[idx + 3] = 255;
+        } else {
+          buf[idx] = 98;
+          buf[idx + 1] = 233;
+          buf[idx + 2] = 255;
+          buf[idx + 3] = 255;
+        }
+      } else {
+        buf[idx] = 0;
+        buf[idx + 1] = 0;
+        buf[idx + 2] = 0;
+        buf[idx + 3] = 0;
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+export function openOrFocusHub(): BrowserWindow {
+  if (hubWindow && !hubWindow.isDestroyed()) {
+    if (hubWindow.isMinimized()) hubWindow.restore();
+    hubWindow.show();
+    hubWindow.focus();
+    return hubWindow;
+  }
+
+  hubWindow = new BrowserWindow({
+    width: 1180,
+    height: 780,
+    minWidth: 820,
+    minHeight: 540,
+    frame: false,
+    resizable: true,
+    thickFrame: true,
+    backgroundColor: '#231C16',
+    icon: createStickyTrayIcon(),
+    webPreferences: {
+      preload: getPreloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  hubWindow.loadURL(getAppUrl('/hub'));
+
+  hubWindow.on('close', (e) => {
+    const hasPinnedNotes = appState.notes.some((n) => !n.archived && n.isPinnedToDesktop);
+    if (!isQuitting && hasPinnedNotes && appState.settings.keepNotesOnHubClose) {
+      e.preventDefault();
+      hubWindow?.hide();
+    } else if (!appState.settings.keepNotesOnHubClose) {
+      isQuitting = true;
+      app.quit();
+    }
+  });
+
+  hubWindow.on('closed', () => {
+    hubWindow = null;
+  });
+
+  return hubWindow;
+}
+
+function computeNextNotePosition(
+  indexOffset = 0,
+  noteWidth = DEFAULT_NOTE_WIDTH
+): { x: number; y: number } {
+  const display = screen.getPrimaryDisplay();
+  const { width } = display.workAreaSize;
+  const col = indexOffset % 3;
+  const row = Math.floor(indexOffset / 3) % 2;
+  const x = Math.max(40, width - noteWidth - 48 - col * 42);
+  const y = Math.max(40, 56 + row * 60 + col * 36);
+  return { x, y };
+}
+
+export function openOrUpdateNoteWindow(note: StickyNote, focusWindow = false): BrowserWindow {
+  const preferredSize = getPreferredSizeForColor(note.color, note.bounds);
+  const resolvedWidth = note.hasCustomSize
+    ? Math.max(MIN_NOTE_WIDTH, note.bounds.width || preferredSize.width)
+    : preferredSize.width;
+  const resolvedFullHeight = note.hasCustomSize
+    ? Math.max(MIN_NOTE_HEIGHT, note.bounds.height || preferredSize.height)
+    : preferredSize.height;
+
+  const existing = noteWindows.get(note.id);
+  if (existing && !existing.isDestroyed()) {
+    existing.setAlwaysOnTop(note.alwaysOnTop, 'floating');
+    existing.setOpacity(Math.max(0.35, Math.min(1, note.opacity || 1)));
+    const targetHeight = note.isRolledUp ? ROLLED_UP_HEIGHT : resolvedFullHeight;
+    const currentBounds = existing.getBounds();
+    if (
+      Math.abs(currentBounds.height - targetHeight) > 3 ||
+      Math.abs(currentBounds.width - resolvedWidth) > 3
+    ) {
+      existing.setBounds({
+        x: currentBounds.x,
+        y: currentBounds.y,
+        width: resolvedWidth,
+        height: targetHeight,
+      });
+      repositionStylePopupIfAttached(note.id);
+    }
+    if (focusWindow) {
+      existing.show();
+      existing.focus();
+    }
+    return existing;
+  }
+
+  const pos =
+    typeof note.bounds.x === 'number' && typeof note.bounds.y === 'number'
+      ? { x: note.bounds.x, y: note.bounds.y }
+      : computeNextNotePosition(noteWindows.size, resolvedWidth);
+
+  const height = note.isRolledUp ? ROLLED_UP_HEIGHT : resolvedFullHeight;
+
+  const win = new BrowserWindow({
+    x: pos.x,
+    y: pos.y,
+    width: resolvedWidth,
+    height,
+    minWidth: MIN_NOTE_WIDTH,
+    minHeight: ROLLED_UP_HEIGHT,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: true,
+    minimizable: !note.alwaysOnTop,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: note.alwaysOnTop,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: getPreloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  win.setAlwaysOnTop(note.alwaysOnTop, 'floating');
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.setOpacity(Math.max(0.35, Math.min(1, note.opacity || 1)));
+
+  win.on('minimize', () => {
+    const latest = appState.notes.find((n) => n.id === note.id);
+    if (latest?.alwaysOnTop) {
+      setImmediate(() => {
+        if (!win.isDestroyed()) {
+          win.restore();
+          win.setAlwaysOnTop(true, 'floating');
+        }
+      });
+    }
+  });
+
+  let moveTimer: NodeJS.Timeout | null = null;
+  const saveBoundsFromWindow = () => {
+    if (win.isDestroyed()) return;
+    repositionStylePopupIfAttached(note.id);
+    if (moveTimer) clearTimeout(moveTimer);
+    moveTimer = setTimeout(() => {
+      if (win.isDestroyed()) return;
+      const b = win.getBounds();
+      const idx = appState.notes.findIndex((n) => n.id === note.id);
+      if (idx >= 0) {
+        const current = appState.notes[idx];
+        const nextFullHeight = current.isRolledUp ? current.bounds.height : b.height;
+        appState.notes[idx] = {
+          ...current,
+          hasCustomSize: true,
+          bounds: {
+            x: b.x,
+            y: b.y,
+            width: b.width,
+            height: nextFullHeight,
+          },
+        };
+        if (!current.isRolledUp) {
+          recordColorSize(current.color, b.width, nextFullHeight);
+        }
+        persistState();
+      }
+    }, 220);
+  };
+
+  win.on('moved', saveBoundsFromWindow);
+  win.on('resized', saveBoundsFromWindow);
+
+  win.on('closed', () => {
+    noteWindows.delete(note.id);
+    if (stylePopupNoteId === note.id) {
+      closeStylePopupWindow();
+    }
+  });
+
+  win.loadURL(getAppUrl(`/note/${note.id}`));
+  noteWindows.set(note.id, win);
+
+  return win;
+}
+
+function syncFloatingWindowsWithState(): void {
+  const activePinnedIds = new Set<string>();
+  for (const note of appState.notes) {
+    if (!note.archived && note.isPinnedToDesktop) {
+      activePinnedIds.add(note.id);
+      openOrUpdateNoteWindow(note, false);
+    }
+  }
+
+  for (const [id, win] of noteWindows.entries()) {
+    if (!activePinnedIds.has(id)) {
+      if (stylePopupNoteId === id) {
+        closeStylePopupWindow();
+      }
+      if (!win.isDestroyed()) win.close();
+      noteWindows.delete(id);
+    }
+  }
+}
+
+function createNewStickyNote(partial?: Partial<StickyNote>, openFloating?: boolean): StickyNote {
+  const shouldFloat =
+    openFloating !== undefined ? openFloating : appState.settings.newNotesFloatByDefault;
+  const shouldAlwaysOnTop =
+    partial?.alwaysOnTop !== undefined
+      ? partial.alwaysOnTop
+      : appState.settings.pinMode === 'always';
+
+  const defaultTopic =
+    appState.topics.find((t) => t.id === partial?.topicId) || appState.topics[0] || DEFAULT_TOPICS[0];
+  const targetColor = partial?.color ?? defaultTopic.color;
+  const preferredSize = getPreferredSizeForColor(targetColor, partial?.bounds);
+  const now = new Date().toISOString();
+  const pos = computeNextNotePosition(noteWindows.size, preferredSize.width);
+
+  const created: StickyNote = {
+    id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: partial?.title ?? '',
+    topicId: defaultTopic.id,
+    color: targetColor,
+    tape: partial?.tape ?? appState.settings.defaultTape ?? 'masking',
+    texture: partial?.texture ?? appState.settings.defaultTexture ?? 'lined',
+    font: partial?.font ?? appState.settings.defaultFont ?? 'handwritten',
+    fontSize: partial?.fontSize ?? appState.settings.defaultFontSize ?? DEFAULT_FONT_SIZE,
+    blocks:
+      partial?.blocks && partial.blocks.length > 0
+        ? partial.blocks
+        : [
+            {
+              id: `b-${Date.now()}`,
+              type: 'paragraph',
+              content: '',
+            },
+          ],
+    isPinnedToDesktop: shouldFloat,
+    alwaysOnTop: shouldAlwaysOnTop,
+    isRolledUp: false,
+    opacity: appState.settings.defaultOpacity ?? 1,
+    rotation: Number(((Math.random() - 0.5) * 3.2).toFixed(2)),
+    bounds: {
+      x: partial?.bounds?.x ?? pos.x,
+      y: partial?.bounds?.y ?? pos.y,
+      width: preferredSize.width,
+      height: preferredSize.height,
+    },
+    hasCustomSize: true,
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+    syncDirty: true,
+  };
+
+  appState.notes = [created, ...appState.notes];
+  persistState();
+  syncFloatingWindowsWithState();
+  if (created.isPinnedToDesktop) {
+    const win = noteWindows.get(created.id);
+    win?.focus();
+  }
+  broadcastState();
+  scheduleAutoNotionPush();
+  return created;
+}
+
+async function runNotionSync(): Promise<{
+  ok: boolean;
+  pushed: number;
+  pulled: number;
+  message: string;
+  state: AppStateData;
+}> {
+  if (syncInFlight) {
+    return {
+      ok: false,
+      pushed: 0,
+      pulled: 0,
+      message: 'Sync already in progress...',
+      state: appState,
+    };
+  }
+  if (!appState.notion.apiKey || !appState.notion.databaseId) {
+    return {
+      ok: false,
+      pushed: 0,
+      pulled: 0,
+      message: 'Connect Notion token & database in Notion Sync settings first.',
+      state: appState,
+    };
+  }
+
+  syncInFlight = true;
+  appState.notion.lastSyncStatus = 'syncing';
+  broadcastState();
+
+  try {
+    const res = await performTwoWayNotionSync(appState);
+    const now = new Date().toISOString();
+    appState.notes = res.notes;
+    appState.topics = res.topics;
+    appState.notion = {
+      ...appState.notion,
+      databaseId: res.resolvedDatabaseId || appState.notion.databaseId,
+      databaseName: res.databaseName || appState.notion.databaseName,
+      lastSyncAt: now,
+      lastSyncStatus: res.ok ? 'success' : 'error',
+      lastSyncMessage: res.message,
+    };
+    persistState();
+    syncFloatingWindowsWithState();
+    broadcastState();
+    return {
+      ok: res.ok,
+      pushed: res.pushed,
+      pulled: res.pulled,
+      message: res.message,
+      state: appState,
+    };
+  } catch (err: any) {
+    const msg = err?.message || 'Notion sync error';
+    appState.notion.lastSyncStatus = 'error';
+    appState.notion.lastSyncMessage = msg;
+    persistState();
+    broadcastState();
+    return {
+      ok: false,
+      pushed: 0,
+      pulled: 0,
+      message: msg,
+      state: appState,
+    };
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+function scheduleAutoNotionPush(): void {
+  if (!appState.notion.autoSync || !appState.notion.apiKey || !appState.notion.databaseId) return;
+  if (debouncedPushTimer) clearTimeout(debouncedPushTimer);
+  debouncedPushTimer = setTimeout(() => {
+    runNotionSync().catch(() => {});
+  }, 4000);
+}
+
+function configurePeriodicSync(): void {
+  if (syncTimer) {
+    clearInterval(syncTimer);
+    syncTimer = null;
+  }
+  if (appState.notion.autoSync && appState.notion.apiKey && appState.notion.databaseId) {
+    const intervalMs = Math.max(20, appState.notion.syncIntervalSec || 45) * 1000;
+    syncTimer = setInterval(() => {
+      runNotionSync().catch(() => {});
+    }, intervalMs);
+  }
+}
+
+function rebuildTrayMenu(): void {
+  if (!tray) return;
+  const pinnedCount = appState.notes.filter((n) => !n.archived && n.isPinnedToDesktop).length;
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: '➕ New Floating Sticky Note (Ctrl+Shift+N)',
+      click: () => createNewStickyNote(undefined, true),
+    },
+    {
+      label: '🗂️ Open Corkboard Hub (Ctrl+Shift+H)',
+      click: () => openOrFocusHub(),
+    },
+    { type: 'separator' },
+    {
+      label: `📌 Bring All Pinned Notes to Front (${pinnedCount})`,
+      click: () => {
+        for (const [id, win] of noteWindows.entries()) {
+          if (!win.isDestroyed()) {
+            const note = appState.notes.find((n) => n.id === id);
+            win.show();
+            win.setAlwaysOnTop(note?.alwaysOnTop ?? true, 'floating');
+          }
+        }
+      },
+    },
+    {
+      label: '🔄 Sync with Notion Now',
+      enabled: !!(appState.notion.apiKey && appState.notion.databaseId),
+      click: () => {
+        runNotionSync().catch(() => {});
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit Stick-It',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(contextMenu);
+}
+
+function setupTray(): void {
+  tray = new Tray(createStickyTrayIcon());
+  tray.setToolTip('Stick-It — Sticky Notes + Notion Sync');
+  tray.on('click', () => openOrFocusHub());
+  rebuildTrayMenu();
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('state:get', () => appState);
+
+  ipcMain.handle('note:save', (_e, updated: StickyNote) => {
+    const idx = appState.notes.findIndex((n) => n.id === updated.id);
+    const stamped: StickyNote = {
+      ...updated,
+      updatedAt: new Date().toISOString(),
+      syncDirty: true,
+    };
+    if (idx >= 0) {
+      const win = noteWindows.get(updated.id);
+      if (win && !win.isDestroyed()) {
+        const wb = win.getBounds();
+        stamped.bounds = {
+          x: wb.x,
+          y: wb.y,
+          width: wb.width,
+          height: stamped.isRolledUp ? stamped.bounds.height : wb.height,
+        };
+      }
+      appState.notes[idx] = stamped;
+    } else {
+      appState.notes.unshift(stamped);
+    }
+    persistState();
+    syncFloatingWindowsWithState();
+    broadcastState();
+    scheduleAutoNotionPush();
+    return appState;
+  });
+
+  ipcMain.handle('settings:save', (_e, partial: Partial<AppSettings>) => {
+    const prevPinMode = appState.settings.pinMode;
+    appState.settings = {
+      ...appState.settings,
+      ...partial,
+    };
+
+    // Apply global pinMode switch immediately across floating notes
+    if (partial.pinMode && partial.pinMode !== prevPinMode) {
+      const targetAlwaysOnTop = partial.pinMode === 'always';
+      appState.notes = appState.notes.map((n) => ({
+        ...n,
+        alwaysOnTop: targetAlwaysOnTop,
+      }));
+      for (const [, win] of noteWindows.entries()) {
+        if (!win.isDestroyed()) {
+          win.setMinimizable(!targetAlwaysOnTop);
+          win.setAlwaysOnTop(targetAlwaysOnTop, 'floating');
+        }
+      }
+    }
+
+    persistState();
+    broadcastState();
+    return appState;
+  });
+
+  ipcMain.handle('note:applyColor', (_e, noteId: string, colorId: string, topicId?: string) => {
+    const idx = appState.notes.findIndex((n) => n.id === noteId);
+    if (idx >= 0) {
+      const current = appState.notes[idx];
+      const remembered = appState.colorSizes?.[colorId];
+      const nextWidth = remembered?.width || current.bounds.width || DEFAULT_NOTE_WIDTH;
+      const nextHeight = remembered?.height || current.bounds.height || DEFAULT_NOTE_HEIGHT;
+
+      const win = noteWindows.get(noteId);
+      let nextX = current.bounds.x;
+      let nextY = current.bounds.y;
+      if (win && !win.isDestroyed()) {
+        const wb = win.getBounds();
+        nextX = wb.x;
+        nextY = wb.y;
+        if (remembered && !current.isRolledUp) {
+          win.setBounds({
+            x: wb.x,
+            y: wb.y,
+            width: nextWidth,
+            height: nextHeight,
+          });
+          repositionStylePopupIfAttached(noteId);
+        }
+      }
+
+      appState.notes[idx] = {
+        ...current,
+        color: colorId,
+        topicId: topicId ?? current.topicId,
+        hasCustomSize: true,
+        bounds: {
+          x: nextX,
+          y: nextY,
+          width: nextWidth,
+          height: nextHeight,
+        },
+        updatedAt: new Date().toISOString(),
+        syncDirty: true,
+      };
+      persistState();
+      broadcastState();
+      scheduleAutoNotionPush();
+    }
+    return appState;
+  });
+
+  ipcMain.handle('colors:save', (_e, colors: CustomColorSpec[]) => {
+    if (Array.isArray(colors) && colors.length > 0) {
+      appState.colors = colors;
+      persistState();
+      broadcastState();
+    }
+    return appState;
+  });
+
+  ipcMain.handle('note:create', (_e, partial?: Partial<StickyNote>, openFloating?: boolean) => {
+    return createNewStickyNote(partial, openFloating);
+  });
+
+  ipcMain.handle('note:delete', (_e, noteId: string, permanent = false) => {
+    if (stylePopupNoteId === noteId) {
+      closeStylePopupWindow();
+    }
+    if (permanent) {
+      appState.notes = appState.notes.filter((n) => n.id !== noteId);
+    } else {
+      appState.notes = appState.notes.map((n) =>
+        n.id === noteId
+          ? {
+              ...n,
+              archived: true,
+              isPinnedToDesktop: false,
+              updatedAt: new Date().toISOString(),
+              syncDirty: true,
+            }
+          : n
+      );
+    }
+    persistState();
+    syncFloatingWindowsWithState();
+    broadcastState();
+    scheduleAutoNotionPush();
+    return appState;
+  });
+
+  ipcMain.handle('topics:save', (_e, topics: Topic[]) => {
+    appState.topics = topics;
+    persistState();
+    broadcastState();
+    scheduleAutoNotionPush();
+    return appState;
+  });
+
+  ipcMain.handle('hub:setTheme', (_e, theme: AppStateData['hubTheme']) => {
+    appState.hubTheme = theme;
+    persistState();
+    broadcastState();
+    return appState;
+  });
+
+  ipcMain.handle('note:togglePin', (_e, noteId: string, pinned?: boolean) => {
+    appState.notes = appState.notes.map((n) => {
+      if (n.id !== noteId) return n;
+      const nextPinned = pinned !== undefined ? pinned : !n.isPinnedToDesktop;
+      const colorSize = nextPinned ? getPreferredSizeForColor(n.color, n.bounds) : null;
+      const nextAlwaysOnTop =
+        nextPinned ? appState.settings.pinMode === 'always' : n.alwaysOnTop;
+      return {
+        ...n,
+        isPinnedToDesktop: nextPinned,
+        alwaysOnTop: nextAlwaysOnTop,
+        archived: nextPinned ? false : n.archived,
+        hasCustomSize: true,
+        bounds: colorSize
+          ? {
+              ...n.bounds,
+              width: colorSize.width,
+              height: colorSize.height,
+            }
+          : n.bounds,
+        updatedAt: new Date().toISOString(),
+        syncDirty: true,
+      };
+    });
+    persistState();
+    syncFloatingWindowsWithState();
+    const targetWin = noteWindows.get(noteId);
+    if (targetWin && !targetWin.isDestroyed()) {
+      targetWin.show();
+      targetWin.focus();
+    }
+    broadcastState();
+    scheduleAutoNotionPush();
+    return appState;
+  });
+
+  ipcMain.handle('note:setAlwaysOnTop', (_e, noteId: string, alwaysOnTop: boolean) => {
+    appState.notes = appState.notes.map((n) =>
+      n.id === noteId ? { ...n, alwaysOnTop } : n
+    );
+    const win = noteWindows.get(noteId);
+    if (win && !win.isDestroyed()) {
+      win.setMinimizable(!alwaysOnTop);
+      win.setAlwaysOnTop(alwaysOnTop, 'floating');
+    }
+    persistState();
+    broadcastState();
+    return appState;
+  });
+
+  ipcMain.handle('note:setOpacity', (_e, noteId: string, opacity: number) => {
+    const clamped = Math.max(0.35, Math.min(1, opacity));
+    appState.notes = appState.notes.map((n) =>
+      n.id === noteId ? { ...n, opacity: clamped } : n
+    );
+    const win = noteWindows.get(noteId);
+    if (win && !win.isDestroyed()) {
+      win.setOpacity(clamped);
+    }
+    persistState();
+    broadcastState();
+  });
+
+  ipcMain.handle('note:setRolledUp', (_e, noteId: string, rolledUp: boolean) => {
+    appState.notes = appState.notes.map((n) =>
+      n.id === noteId ? { ...n, isRolledUp: rolledUp } : n
+    );
+    const note = appState.notes.find((n) => n.id === noteId);
+    if (note) {
+      openOrUpdateNoteWindow(note, false);
+    }
+    persistState();
+    broadcastState();
+    return appState;
+  });
+
+  ipcMain.handle('note:getBounds', (_e, noteId: string) => {
+    const win = noteWindows.get(noteId);
+    if (!win || win.isDestroyed()) return null;
+    return win.getBounds();
+  });
+
+  ipcMain.on('note:setBoundsFast', (_e, noteId: string, bounds: Partial<NoteBounds>, commit = false) => {
+    const win = noteWindows.get(noteId);
+    if (!win || win.isDestroyed()) return;
+
+    const current = win.getBounds();
+    const nextWidth = Math.max(MIN_NOTE_WIDTH, Math.round(bounds.width ?? current.width));
+    const nextHeight = Math.max(ROLLED_UP_HEIGHT, Math.round(bounds.height ?? current.height));
+    const nextX = bounds.x !== undefined ? Math.round(bounds.x) : current.x;
+    const nextY = bounds.y !== undefined ? Math.round(bounds.y) : current.y;
+
+    win.setBounds({
+      x: nextX,
+      y: nextY,
+      width: nextWidth,
+      height: nextHeight,
+    });
+    repositionStylePopupIfAttached(noteId);
+
+    const idx = appState.notes.findIndex((n) => n.id === noteId);
+    if (idx >= 0) {
+      const note = appState.notes[idx];
+      const fullHeight = note.isRolledUp ? note.bounds.height : nextHeight;
+      appState.notes[idx] = {
+        ...note,
+        hasCustomSize: true,
+        bounds: {
+          x: nextX,
+          y: nextY,
+          width: nextWidth,
+          height: fullHeight,
+        },
+      };
+      if (!note.isRolledUp) {
+        recordColorSize(note.color, nextWidth, fullHeight);
+      }
+      if (commit) {
+        persistState();
+        broadcastState();
+      }
+    }
+  });
+
+  ipcMain.handle('window:toggleStylePopup', (_e, noteId: string) => {
+    toggleStylePopupForNote(noteId);
+  });
+
+  ipcMain.handle('window:closeStylePopup', () => {
+    closeStylePopupWindow();
+  });
+
+  ipcMain.handle('window:openHub', () => {
+    openOrFocusHub();
+  });
+
+  ipcMain.handle('window:focusNote', (_e, noteId: string) => {
+    const idx = appState.notes.findIndex((n) => n.id === noteId);
+    if (idx === -1) return;
+    const note = appState.notes[idx];
+    if (!note.isPinnedToDesktop) {
+      const colorSize = getPreferredSizeForColor(note.color, note.bounds);
+      appState.notes[idx] = {
+        ...note,
+        isPinnedToDesktop: true,
+        alwaysOnTop: appState.settings.pinMode === 'always',
+        hasCustomSize: true,
+        bounds: {
+          ...note.bounds,
+          width: colorSize.width,
+          height: colorSize.height,
+        },
+      };
+      persistState();
+      broadcastState();
+    }
+    openOrUpdateNoteWindow(appState.notes[idx], true);
+  });
+
+  ipcMain.handle('window:minimizeHub', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    win?.minimize();
+  });
+
+  ipcMain.handle('window:maximizeHub', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  });
+
+  ipcMain.handle('window:closeCurrent', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    win?.close();
+  });
+
+  ipcMain.handle('shell:openExternal', (_e, url: string) => {
+    if (url && /^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+  });
+
+  ipcMain.handle('notion:saveSettings', (_e, partial: Partial<NotionSettings>) => {
+    appState.notion = {
+      ...appState.notion,
+      ...partial,
+    };
+    persistState();
+    configurePeriodicSync();
+    broadcastState();
+    return appState;
+  });
+
+  ipcMain.handle('notion:test', (_e, apiKey: string) => {
+    return testNotionConnection(apiKey);
+  });
+
+  ipcMain.handle('notion:createDb', async (_e, apiKey: string, parentPageId: string) => {
+    const res = await createStickyNotesDatabase(apiKey, parentPageId, appState.topics);
+    if (res.ok && res.databaseId) {
+      appState.notion = {
+        ...appState.notion,
+        apiKey: apiKey.trim(),
+        databaseId: res.databaseId,
+        databaseName: res.databaseName || 'Stick-It Sticky Notes',
+      };
+      persistState();
+      configurePeriodicSync();
+      broadcastState();
+    }
+    return res;
+  });
+
+  ipcMain.handle('notion:sync', () => {
+    return runNotionSync();
+  });
+}
+
+app.whenReady().then(() => {
+  appState = loadInitialState();
+  registerIpcHandlers();
+  setupTray();
+  openOrFocusHub();
+  syncFloatingWindowsWithState();
+  configurePeriodicSync();
+
+  globalShortcut.register('CommandOrControl+Shift+N', () => {
+    createNewStickyNote(undefined, true);
+  });
+  globalShortcut.register('CommandOrControl+Shift+H', () => {
+    openOrFocusHub();
+  });
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin' && isQuitting) {
+    app.quit();
+  }
+});
