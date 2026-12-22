@@ -511,7 +511,19 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
                         <span>{topic.emoji}</span>
                         <span className="truncate">{topic.name}</span>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          title={`Add new "${topic.name}" note (Shift+Click to float on desktop)`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedFilter(topic.id);
+                            handleCreateNote(topic.id, e.shiftKey ? true : false);
+                          }}
+                          className="p-1 rounded-md opacity-80 hover:opacity-100 hover:bg-white/15 text-amber-200 hover:text-amber-100 transition-colors cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5 stroke-[2.4]" />
+                        </button>
                         {topic.notionUrl && (
                           <button
                             type="button"
@@ -540,7 +552,7 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
                         >
                           <Pencil className="w-2.5 h-2.5" />
                         </button>
-                        <span className="text-[11px] opacity-65 min-w-[12px] text-right">
+                        <span className="text-[11px] opacity-65 min-w-[14px] text-right">
                           {count}
                         </span>
                         {state.topics.length > 1 && (
@@ -606,18 +618,40 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
             }`}
           >
             <div>
-              <h1 className="text-base font-bold tracking-tight drop-shadow-sm">
-                {selectedFilter === 'all'
-                  ? 'All Sticky Notes'
-                  : selectedFilter === 'pinned'
-                    ? 'Pinned on Windows Screen'
-                    : selectedFilter === 'trash'
-                      ? 'Trash Bin'
-                      : `${state.topics.find((t) => t.id === selectedFilter)?.emoji || ''} ${
-                          state.topics.find((t) => t.id === selectedFilter)?.name || 'Topic'
-                        }`}
-              </h1>
-              <p className={`text-xs ${isLightDesk ? 'text-stone-500' : 'text-amber-100/75'}`}>
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-base font-bold tracking-tight drop-shadow-sm">
+                  {selectedFilter === 'all'
+                    ? 'All Sticky Notes'
+                    : selectedFilter === 'pinned'
+                      ? 'Pinned on Windows Screen'
+                      : selectedFilter === 'trash'
+                        ? 'Trash Bin'
+                        : `${state.topics.find((t) => t.id === selectedFilter)?.emoji || ''} ${
+                            state.topics.find((t) => t.id === selectedFilter)?.name || 'Topic'
+                          }`}
+                </h1>
+                {selectedFilter !== 'trash' && (
+                  <button
+                    type="button"
+                    title={
+                      selectedFilter === 'pinned'
+                        ? 'New pinned desktop sticky note'
+                        : 'Add new note to this board (Shift+Click to float on desktop)'
+                    }
+                    onClick={(e) =>
+                      handleCreateNote(
+                        undefined,
+                        selectedFilter === 'pinned' ? true : e.shiftKey ? true : false
+                      )
+                    }
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-300 hover:bg-amber-200 text-stone-950 font-semibold text-xs shadow-sm transition-transform active:scale-95 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[2.6]" />
+                    <span>New Note</span>
+                  </button>
+                )}
+              </div>
+              <p className={`text-xs mt-0.5 ${isLightDesk ? 'text-stone-500' : 'text-amber-100/75'}`}>
                 Click tape to swap styles • Palette opens beside notes • Customize cursor & pin behavior in{' '}
                 <button
                   type="button"
@@ -670,10 +704,15 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
                     {selectedFilter !== 'trash' && (
                       <button
                         type="button"
-                        onClick={() => handleCreateNote(undefined, true)}
+                        onClick={(e) =>
+                          handleCreateNote(
+                            undefined,
+                            selectedFilter === 'pinned' ? true : e.shiftKey ? true : false
+                          )
+                        }
                         className="mt-2 px-4 py-1.5 rounded-lg bg-amber-300 text-stone-950 font-semibold text-xs cursor-pointer"
                       >
-                        + Tear Off Sticky Note
+                        + Add Sticky Note
                       </button>
                     )}
                   </div>
@@ -697,6 +736,30 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
                       />
                     </div>
                   ))}
+                  {selectedFilter !== 'trash' && (
+                    <button
+                      type="button"
+                      title="Click to add another sticky note here (Shift+Click to float on desktop)"
+                      onClick={(e) =>
+                        handleCreateNote(
+                          undefined,
+                          selectedFilter === 'pinned' ? true : e.shiftKey ? true : false
+                        )
+                      }
+                      className="mt-3.5 min-h-[260px] rounded-xl border-2 border-dashed border-white/25 hover:border-amber-300/70 bg-stone-950/20 hover:bg-stone-950/35 text-amber-100/75 hover:text-amber-200 flex flex-col items-center justify-center gap-2 transition-all cursor-pointer group"
+                    >
+                      <span className="w-11 h-11 rounded-full bg-white/10 group-hover:bg-amber-300 group-hover:text-stone-950 flex items-center justify-center transition-colors shadow-sm">
+                        <Plus className="w-5 h-5 stroke-[2.5]" />
+                      </span>
+                      <span className="text-xs font-medium">
+                        Add{' '}
+                        {selectedFilter !== 'all' && selectedFilter !== 'pinned'
+                          ? `${state.topics.find((t) => t.id === selectedFilter)?.name || ''} `
+                          : ''}
+                        Note
+                      </span>
+                    </button>
+                  )}
                 </div>
               )
             ) : (

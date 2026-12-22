@@ -946,38 +946,73 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
   resolvedDatabaseId?: string;
 }> {
   const { apiKey, databaseId } = state.notion;
-  const targetId = normalizeNotionId(databaseId);
+  let targetId = normalizeNotionId(databaseId);
 
   // Determine whether the user connected a Parent Page (notebooks = subpages) or a Database (notebooks = 1 page row per category)
-  let containerType: 'page' | 'database' = 'page';
+  let containerType = 'page' as 'page' | 'database';
   let containerTitle = 'Notion Notebooks';
-  let dbSchema: DbSchemaInfo | null = null;
+  let dbSchema = null as DbSchemaInfo | null;
 
-  try {
-    const pageObj = await notionRequest(apiKey, `/pages/${targetId}`, 'GET');
-    if (pageObj && pageObj.id && !pageObj.archived) {
-      containerType = 'page';
-      containerTitle = extractPageObjectTitle(pageObj);
-    } else {
-      throw new Error('Archived or invalid page');
-    }
-  } catch {
+  const tryResolveTarget = async (candidateId: string): Promise<boolean> => {
+    if (!candidateId) return false;
     try {
-      dbSchema = await inspectDatabaseSchema(apiKey, targetId);
+      const pageObj = await notionRequest(apiKey, `/pages/${candidateId}`, 'GET');
+      if (pageObj && pageObj.id && !pageObj.archived) {
+        containerType = 'page';
+        containerTitle = extractPageObjectTitle(pageObj);
+        targetId = pageObj.id;
+        return true;
+      }
+    } catch {
+      // try database next
+    }
+    try {
+      dbSchema = await inspectDatabaseSchema(apiKey, candidateId);
       containerType = 'database';
       containerTitle = dbSchema.databaseTitle;
+      targetId = candidateId;
+      return true;
     } catch {
-      let integrationLabel = 'your integration';
-      try {
-        const me = await notionRequest(apiKey, '/users/me', 'GET');
-        if (me?.name) integrationLabel = `"${me.name}"`;
-      } catch {
-        // ignore
-      }
-      throw new Error(
-        `Notion couldn't access "${targetId}". In Notion, open that Page/Database → click ••• (top right) → Connections → add ${integrationLabel} (or grant page access under the "Access" tab on Notion’s integration page), then click Save & Sync Now.`
-      );
+      return false;
     }
+  };
+
+  let resolved = await tryResolveTarget(targetId);
+
+  // Auto-fallback: if the typed ID was blank or a Teamspace/unshared ID, automatically check if the user shared a page with the integration!
+  if (!resolved) {
+    try {
+      const searchRes = await notionRequest(apiKey, '/search', 'POST', {
+        page_size: 20,
+        sort: { direction: 'descending', timestamp: 'last_edited_time' },
+      });
+      const results: any[] = (searchRes?.results || []).filter((r: any) => !r.archived);
+      // Prefer a top-level workspace page first, then any page, then any database
+      const bestPage =
+        results.find((r) => r.object === 'page' && r.parent?.type === 'workspace') ||
+        results.find((r) => r.object === 'page') ||
+        results.find((r) => r.object === 'database');
+      if (bestPage?.id) {
+        resolved = await tryResolveTarget(bestPage.id);
+      }
+    } catch {
+      // ignore search error
+    }
+  }
+
+  if (!resolved) {
+    let integrationLabel = 'your integration';
+    try {
+      const me = await notionRequest(apiKey, '/users/me', 'GET');
+      if (me?.name) integrationLabel = `"${me.name}"`;
+    } catch {
+      // ignore
+    }
+    throw new Error(
+      `0 Notion pages are shared with ${integrationLabel} yet (and "${
+        targetId || 'the current ID'
+      }" is not a shared Page). On your Notion Developer page for ${integrationLabel}, click the "Access" tab → "Edit access" → select a Notion Page → Save (or open a page in Notion → ••• → Connections → add ${integrationLabel}), then click Save & Sync Now!`
+    );
   }
 
   // Discover existing Category Notebook pages inside the target Parent Page or Database
@@ -1711,12 +1746,12 @@ export async function performTwoWayNotionSync(state: AppStateData): Promise<{
   resolvedDatabaseId?: string;
 }> {
   const { apiKey, databaseId, syncMode } = state.notion;
-  if (!apiKey?.trim() || !databaseId?.trim()) {
+  if (!apiKey?.trim()) {
     return {
       ok: false,
       pushed: 0,
       pulled: 0,
-      message: 'Please connect your Notion token and choose a Notion Page or Database.',
+      message: 'Please paste your Notion Internal Integration Secret first.',
       notes: state.notes,
       topics: state.topics,
     };
@@ -1724,6 +1759,17 @@ export async function performTwoWayNotionSync(state: AppStateData): Promise<{
 
   if ((syncMode || 'category-notebook') === 'category-notebook') {
     return performCategoryNotebookSync(state);
+  }
+
+  if (!databaseId?.trim()) {
+    return {
+      ok: false,
+      pushed: 0,
+      pulled: 0,
+      message: 'Please choose a Notion Database first.',
+      notes: state.notes,
+      topics: state.topics,
+    };
   }
   return performPerNoteDatabaseSync(state);
 }

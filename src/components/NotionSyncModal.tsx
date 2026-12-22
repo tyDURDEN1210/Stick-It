@@ -80,13 +80,20 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
     setDatabases(res.databases);
     setPages(res.pages);
 
-    if (!databaseId) {
+    const allIds = new Set([
+      ...res.pages.map((p) => p.id),
+      ...res.databases.map((d) => d.id),
+    ]);
+    if (!databaseId || !allIds.has(databaseId.trim())) {
       if (syncMode === 'category-notebook' && res.pages.length > 0) {
         setDatabaseId(res.pages[0].id);
         setDatabaseName(res.pages[0].title);
       } else if (res.databases.length > 0) {
         setDatabaseId(res.databases[0].id);
         setDatabaseName(res.databases[0].title);
+      } else if (res.pages.length > 0) {
+        setDatabaseId(res.pages[0].id);
+        setDatabaseName(res.pages[0].title);
       }
     }
     if (res.pages.length > 0 && !selectedParentPageId) {
@@ -154,10 +161,10 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
     });
     onStateChange(saved);
 
-    if (!apiKey.trim() || !databaseId.trim()) {
+    if (!apiKey.trim() || (syncMode === 'per-note' && !databaseId.trim())) {
       setFeedback({
         type: 'info',
-        text: 'Settings saved. Provide both an Integration Token and a target Notion Page/Database to sync.',
+        text: 'Settings saved. Paste your Integration Secret above to sync.',
       });
       return;
     }
@@ -166,6 +173,10 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
     setFeedback(null);
     const res = await bridge.syncWithNotion();
     setSyncing(false);
+    if (res.state.notion.databaseId && res.state.notion.databaseId !== databaseId) {
+      setDatabaseId(res.state.notion.databaseId);
+      setDatabaseName(res.state.notion.databaseName || '');
+    }
     onStateChange(res.state);
     setFeedback({
       type: res.ok ? 'success' : 'error',

@@ -633,12 +633,15 @@ async function runNotionSync(): Promise<{
       state: appState,
     };
   }
-  if (!appState.notion.apiKey || !appState.notion.databaseId) {
+  if (
+    !appState.notion.apiKey ||
+    (appState.notion.syncMode === 'per-note' && !appState.notion.databaseId)
+  ) {
     return {
       ok: false,
       pushed: 0,
       pulled: 0,
-      message: 'Connect Notion token & database in Notion Sync settings first.',
+      message: 'Connect your Notion token in Notion Sync settings first.',
       state: appState,
     };
   }
