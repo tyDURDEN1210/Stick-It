@@ -54,26 +54,7 @@ let debouncedPushTimer: NodeJS.Timeout | null = null;
 let syncInFlight = false;
 
 function getStorePath(): string {
-  const newPath = path.join(app.getPath('userData'), 'stick-it-state.json');
-  if (!fs.existsSync(newPath)) {
-    try {
-      const legacySameDir = path.join(app.getPath('userData'), 'papertape-state.json');
-      const legacyOldApp = path.join(
-        app.getPath('appData'),
-        'notetape-sticky-notes',
-        'papertape-state.json'
-      );
-      if (fs.existsSync(legacySameDir)) {
-        fs.copyFileSync(legacySameDir, newPath);
-      } else if (fs.existsSync(legacyOldApp)) {
-        fs.mkdirSync(path.dirname(newPath), { recursive: true });
-        fs.copyFileSync(legacyOldApp, newPath);
-      }
-    } catch {
-      // ignore migration errors
-    }
-  }
-  return newPath;
+  return path.join(app.getPath('userData'), 'stick-it-state.json');
 }
 
 function loadInitialState(): AppStateData {
@@ -81,15 +62,16 @@ function loadInitialState(): AppStateData {
     const file = getStorePath();
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as Partial<AppStateData>;
+      const loadedTopics = Array.isArray(parsed.topics) ? parsed.topics : [];
+      const validTopicIds = new Set(loadedTopics.map((t) => t.id));
+      // Keep only notes belonging to existing categories (or already in Trash); NEVER re-seed default sample notes on restart!
+      const loadedNotes = (Array.isArray(parsed.notes) ? parsed.notes : []).filter(
+        (n) => n.archived || validTopicIds.has(n.topicId)
+      );
+
       return {
-        notes:
-          Array.isArray(parsed.notes) && parsed.notes.length > 0
-            ? parsed.notes
-            : createDefaultNotes(),
-        topics:
-          Array.isArray(parsed.topics) && parsed.topics.length > 0
-            ? parsed.topics
-            : DEFAULT_TOPICS,
+        notes: loadedNotes,
+        topics: loadedTopics,
         colors:
           Array.isArray(parsed.colors) && parsed.colors.length > 0
             ? parsed.colors
@@ -910,9 +892,44 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('topics:save', (_e, topics: Topic[]) => {
+    const validIds = new Set(topics.map((t) => t.id));
+    const removedTopics = appState.topics.filter((t) => !validIds.has(t.id));
     appState.topics = topics;
+    // Archive any notes whose category was deleted so orphaned notes never linger on All Sticky Notes
+    appState.notes = appState.notes.map((n) =>
+      !n.archived && !validIds.has(n.topicId)
+        ? {
+            ...n,
+            archived: true,
+            isPinnedToDesktop: false,
+            notionPageId: undefined,
+            updatedAt: new Date().toISOString(),
+            syncDirty: true,
+          }
+        : n
+    );
     persistState();
+    syncFloatingWindowsWithState();
     broadcastState();
+
+    // If a deleted category had a synced Notion notebook page, archive it in Notion too so it isn't re-imported on restart
+    if (appState.notion.apiKey && removedTopics.some((rt) => rt.notionPageId)) {
+      const key = appState.notion.apiKey.trim();
+      for (const rt of removedTopics) {
+        if (rt.notionPageId) {
+          fetch(`https://api.notion.com/v1/pages/${rt.notionPageId}`, {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${key}`,
+              'Notion-Version': '2022-06-28',
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ archived: true }),
+          }).catch(() => {});
+        }
+      }
+    }
+
     scheduleAutoNotionPush();
     return appState;
   });
@@ -1143,7 +1160,11 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(() => {
+  const isFirstInstall = !fs.existsSync(getStorePath());
   appState = loadInitialState();
+  if (isFirstInstall) {
+    persistState();
+  }
   registerIpcHandlers();
   setupTray();
   openOrFocusHub();

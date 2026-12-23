@@ -355,12 +355,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
 ];
 
 export const DEFAULT_TOPICS: Topic[] = [
-  { id: 'topic-work', name: 'Work & Sprint', emoji: '💼', color: 'canary' },
-  { id: 'topic-ideas', name: 'Big Ideas', emoji: '💡', color: 'lavender' },
-  { id: 'topic-study', name: 'Study & Notes', emoji: '📚', color: 'sky' },
-  { id: 'topic-personal', name: 'Life & Errands', emoji: '🌿', color: 'mint' },
-  { id: 'topic-urgent', name: 'Urgent Focus', emoji: '🔥', color: 'blush' },
-  { id: 'topic-reading', name: 'Reading & Quotes', emoji: '☕', color: 'kraft' },
+  { id: 'topic-sample', name: 'Sample', emoji: '🗒️', color: 'canary' },
 ];
 
 export const CALLOUT_ICONS = ['💡', '📌', '🔥', '✨', '⚠️', '🎯', '📎', '🧠', '💬', '✅'];
@@ -369,19 +364,19 @@ export function createDefaultNotes(): StickyNote[] {
   const now = new Date().toISOString();
   return [
     {
-      id: 'note-welcome-1',
-      title: 'Welcome to Stick-It',
-      topicId: 'topic-work',
+      id: 'note-sample-1',
+      title: 'Sample Note',
+      topicId: 'topic-sample',
       color: 'canary',
       tape: 'masking',
       texture: 'lined',
       font: 'handwritten',
       fontSize: DEFAULT_FONT_SIZE,
-      isPinnedToDesktop: true,
+      isPinnedToDesktop: false,
       alwaysOnTop: true,
       isRolledUp: false,
       opacity: 1,
-      rotation: -1.2,
+      rotation: -1.0,
       bounds: { width: 355, height: 390 },
       archived: false,
       createdAt: now,
@@ -391,19 +386,13 @@ export function createDefaultNotes(): StickyNote[] {
           id: 'b-1',
           type: 'todo',
           checked: false,
-          content: 'Click the <b>tape</b> on top or the palette icon to customize colors, fonts & size',
+          content: 'Click <b>Pin</b> above to stick this note onto your Windows desktop',
         },
         {
           id: 'b-2',
           type: 'todo',
           checked: false,
-          content: 'Type <code>/</code> anywhere for Notion blocks (checklists, headings, toggles, code)',
-        },
-        {
-          id: 'b-3',
-          type: 'todo',
-          checked: false,
-          content: 'Drag any edge or corner to resize — each color remembers its size',
+          content: 'Type <code>/</code> anywhere for Notion blocks, or click the palette icon to style',
         },
       ],
     },

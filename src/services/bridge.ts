@@ -23,8 +23,8 @@ function loadBrowserFallback(): AppStateData {
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
-        notes: parsed.notes || createDefaultNotes(),
-        topics: parsed.topics || DEFAULT_TOPICS,
+        notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+        topics: Array.isArray(parsed.topics) ? parsed.topics : [],
         colors: parsed.colors || DEFAULT_COLOR_SPECS,
         colorSizes: parsed.colorSizes || {},
         settings: { ...DEFAULT_APP_SETTINGS, ...(parsed.settings || {}) },

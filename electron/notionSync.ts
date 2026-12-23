@@ -1020,6 +1020,7 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
     pageId: string;
     title: string;
     url?: string;
+    lastEditedTime: string;
     lastEditedMs: number;
     emoji?: string;
   }
@@ -1037,6 +1038,7 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
               pageId: pg.id,
               title: blk.child_page?.title || extractPageObjectTitle(pg),
               url: pg.url,
+              lastEditedTime: pg.last_edited_time,
               lastEditedMs: new Date(pg.last_edited_time).getTime(),
               emoji: pg.icon?.type === 'emoji' ? pg.icon.emoji : undefined,
             });
@@ -1056,6 +1058,7 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
         pageId: pg.id,
         title: extractPlainTitle(pg.properties?.[dbSchema.titlePropName]?.title),
         url: pg.url,
+        lastEditedTime: pg.last_edited_time,
         lastEditedMs: new Date(pg.last_edited_time).getTime(),
         emoji: pg.icon?.type === 'emoji' ? pg.icon.emoji : undefined,
       });
@@ -1138,11 +1141,18 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
       createPayload.children = notebookBlocks.slice(0, 85);
       const createdPage = await notionRequest(apiKey, '/pages', 'POST', createPayload);
 
+      let latestRemoteEdited = createdPage.last_edited_time as string | undefined;
       if (notebookBlocks.length > 85) {
         for (let i = 85; i < notebookBlocks.length; i += 85) {
           await notionRequest(apiKey, `/blocks/${createdPage.id}/children`, 'PATCH', {
             children: notebookBlocks.slice(i, i + 85),
           });
+        }
+        try {
+          const refreshed = await notionRequest(apiKey, `/pages/${createdPage.id}`, 'GET');
+          latestRemoteEdited = refreshed?.last_edited_time || latestRemoteEdited;
+        } catch {
+          // ignore
         }
       }
 
@@ -1153,6 +1163,7 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
         notionParentId: targetId,
         notionUrl: createdPage.url,
         lastSyncedAt: nowIso,
+        lastRemoteEditedTime: latestRemoteEdited,
       };
 
       for (const n of topicNotes) {
@@ -1166,7 +1177,12 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
         });
       }
       for (const an of archivedDirtyNotes) {
-        notesMap.set(an.id, { ...an, syncDirty: false, lastSyncedAt: nowIso });
+        notesMap.set(an.id, {
+          ...an,
+          notionPageId: undefined,
+          syncDirty: false,
+          lastSyncedAt: nowIso,
+        });
       }
       pushedNotebooks++;
       continue;
@@ -1174,11 +1190,11 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
 
     // Existing Notion Notebook found for this Category!
     const topicLastSyncMs = topic.lastSyncedAt ? new Date(topic.lastSyncedAt).getTime() : 0;
-    const hasMovedOutNotes = Array.from(notesMap.values()).some(
+    const movedOrArchivedFromThisNotebook = Array.from(notesMap.values()).filter(
       (n) => n.notionPageId === remote!.pageId && (n.topicId !== topic.id || n.archived)
     );
     const hasLocalChanges =
-      hasMovedOutNotes ||
+      movedOrArchivedFromThisNotebook.length > 0 ||
       topicNotes.some(
         (n) =>
           n.syncDirty ||
@@ -1188,7 +1204,9 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
       archivedDirtyNotes.length > 0 ||
       normalizeTopicTitleForMatch(remote.title) !== normalizeTopicTitleForMatch(topic.name);
 
-    const hasRemoteChanges = remote.lastEditedMs > topicLastSyncMs + 3000;
+    const hasRemoteChanges = topic.lastRemoteEditedTime
+      ? remote.lastEditedTime !== topic.lastRemoteEditedTime
+      : remote.lastEditedMs > topicLastSyncMs + 5000;
 
     if (hasLocalChanges) {
       // Update Category Notebook Page title/icon + rewrite all category notes separated by lines & edit dates
@@ -1209,6 +1227,14 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
       const notebookBlocks = buildCategoryNotebookNotionBlocks(topicNotes);
       await replaceRawPageBlocks(apiKey, remote.pageId, notebookBlocks);
 
+      let latestRemoteEdited = remote.lastEditedTime;
+      try {
+        const refreshed = await notionRequest(apiKey, `/pages/${remote.pageId}`, 'GET');
+        latestRemoteEdited = refreshed?.last_edited_time || latestRemoteEdited;
+      } catch {
+        // ignore
+      }
+
       const nowIso = new Date().toISOString();
       updatedTopics[tIdx] = {
         ...topic,
@@ -1216,6 +1242,7 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
         notionParentId: targetId,
         notionUrl: remote.url,
         lastSyncedAt: nowIso,
+        lastRemoteEditedTime: latestRemoteEdited,
       };
 
       for (const n of topicNotes) {
@@ -1228,8 +1255,15 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
           syncDirty: false,
         });
       }
-      for (const an of archivedDirtyNotes) {
-        notesMap.set(an.id, { ...an, syncDirty: false, lastSyncedAt: nowIso });
+      for (const an of [...archivedDirtyNotes, ...movedOrArchivedFromThisNotebook]) {
+        if (an.archived) {
+          notesMap.set(an.id, {
+            ...an,
+            notionPageId: undefined,
+            syncDirty: false,
+            lastSyncedAt: nowIso,
+          });
+        }
       }
       pushedNotebooks++;
     } else if (hasRemoteChanges || !topic.lastSyncedAt) {
@@ -1256,6 +1290,10 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
 
         const existingNote = sec.noteId ? notesMap.get(sec.noteId) : undefined;
         if (existingNote) {
+          // Never resurrect a note that the user already moved to Trash locally!
+          if (existingNote.archived) {
+            continue;
+          }
           seenSectionNoteIds.add(existingNote.id);
           notesMap.set(existingNote.id, {
             ...existingNote,
@@ -1323,6 +1361,7 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
         notionParentId: targetId,
         notionUrl: remote.url,
         lastSyncedAt: nowIso,
+        lastRemoteEditedTime: remote.lastEditedTime,
       };
       pulledNotebooks++;
     } else {
@@ -1332,6 +1371,7 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
         notionPageId: remote.pageId,
         notionParentId: targetId,
         notionUrl: remote.url || topic.notionUrl,
+        lastRemoteEditedTime: remote.lastEditedTime,
       };
     }
   }
@@ -1359,6 +1399,7 @@ async function performCategoryNotebookSync(state: AppStateData): Promise<{
       notionParentId: targetId,
       notionUrl: remote.url,
       lastSyncedAt: nowIso,
+      lastRemoteEditedTime: remote.lastEditedTime,
     };
     updatedTopics.push(newTopic);
 

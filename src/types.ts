@@ -59,6 +59,7 @@ export interface Topic {
   notionParentId?: string;
   notionUrl?: string;
   lastSyncedAt?: string;
+  lastRemoteEditedTime?: string;
 }
 
 export interface NoteBounds {
