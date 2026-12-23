@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpCircle,
   Columns3,
   ExternalLink,
   LayoutGrid,
@@ -21,7 +22,14 @@ import {
   resolvePalette,
 } from '../constants/themes';
 import { bridge } from '../services/bridge';
-import { AppStateData, CustomColorSpec, NoteColorId, StickyNote, Topic } from '../types';
+import {
+  AppStateData,
+  CustomColorSpec,
+  NoteColorId,
+  StickyNote,
+  Topic,
+  UpdateCheckResult,
+} from '../types';
 import { AppSettingsModal } from './AppSettingsModal';
 import { NotionSyncModal } from './NotionSyncModal';
 import { StickyNoteCard } from './StickyNoteCard';
@@ -40,6 +48,16 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
   const [notionModalOpen, setNotionModalOpen] = useState(false);
   const [appSettingsOpen, setAppSettingsOpen] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [updateBanner, setUpdateBanner] = useState<UpdateCheckResult | null>(null);
+
+  useEffect(() => {
+    bridge
+      .checkForUpdates()
+      .then((res) => {
+        if (res.available) setUpdateBanner(res);
+      })
+      .catch(() => {});
+  }, []);
 
   const [addingTopic, setAddingTopic] = useState(false);
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
@@ -225,6 +243,18 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
 
         {/* Right Header Actions & Window Controls */}
         <div className="app-no-drag flex items-center gap-2">
+          {updateBanner?.available && updateBanner.downloadUrl && (
+            <button
+              type="button"
+              onClick={() => bridge.openExternal(updateBanner.downloadUrl!)}
+              title={`Download Stick-It v${updateBanner.latestVersion}`}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-300 hover:bg-amber-200 text-stone-950 font-semibold text-xs shadow-sm cursor-pointer"
+            >
+              <ArrowUpCircle className="w-3.5 h-3.5" />
+              <span>Update v{updateBanner.latestVersion}</span>
+            </button>
+          )}
+
           {/* Two-Way Notion Sync Pill */}
           <button
             type="button"

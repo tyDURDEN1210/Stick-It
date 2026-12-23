@@ -20,12 +20,14 @@
 
 ---
 
-## 📥 Download & Run (For Users)
+## 📥 Download & Run (For Users — Windows 10 / 11)
 
-Grab the latest Windows release from the **Releases** tab (or the `release/` folder after building):
+Grab the latest Windows release from the **[Releases](https://github.com/tyDURDEN1210/Stick-It/releases/latest)** tab:
 
-- **`Stick-It-Setup-1.0.0.exe`** — Standard Windows Installer (adds Desktop & Start Menu shortcuts).
-- **`Stick-It-Portable-1.0.0.exe`** — Zero-install single-file Portable app (download and double-click anywhere).
+- **`Stick-It-Setup-1.1.0.exe`** — Standard Windows Installer (adds Desktop & Start Menu shortcuts).
+- **`Stick-It-Portable-1.1.0.exe`** — Zero-install single-file Portable app (download and double-click anywhere).
+
+> **Note on Windows SmartScreen:** Because Stick-It is a free open-source community app without a commercial Authenticode certificate, Windows may display *"Windows protected your PC"* on first launch. Click **More info → Run anyway** to open it.
 
 ---
 

@@ -23,6 +23,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   doubleClickHeaderRollUp: false,
   keepNotesOnHubClose: true,
   corkboardTilt: true,
+  launchAtStartup: false,
   defaultFont: 'handwritten',
   defaultFontSize: DEFAULT_FONT_SIZE,
   defaultTape: 'masking',

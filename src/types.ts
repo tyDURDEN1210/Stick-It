@@ -104,12 +104,13 @@ export interface StickyNote {
 
 export interface AppSettings {
   cursorStyle: CursorStyleId;
-  cursorInHub: boolean; // true = apply cursor across entire app + notes; false = notes only
-  pinMode: PinBehaviorMode; // 'always' = notes stay always-on-top automatically; 'on-demand' = only when locked/asked
+  cursorInHub: boolean;
+  pinMode: PinBehaviorMode;
   newNotesFloatByDefault: boolean;
-  doubleClickHeaderRollUp: boolean; // default false so fast navbar clicks never collapse note
+  doubleClickHeaderRollUp: boolean;
   keepNotesOnHubClose: boolean;
   corkboardTilt: boolean;
+  launchAtStartup: boolean;
   defaultFont: FontStyleId;
   defaultFontSize: number;
   defaultTape: TapeStyleId;
@@ -121,6 +122,11 @@ export type NotionSyncMode = 'category-notebook' | 'per-note';
 
 export interface NotionSettings {
   apiKey: string;
+  authMethod?: 'oauth' | 'token';
+  workspaceName?: string;
+  botName?: string;
+  oauthClientId?: string;
+  oauthProxyUrl?: string;
   databaseId: string;
   databaseName?: string;
   syncMode?: NotionSyncMode;
@@ -129,6 +135,16 @@ export interface NotionSettings {
   lastSyncAt?: string;
   lastSyncStatus?: 'idle' | 'syncing' | 'success' | 'error';
   lastSyncMessage?: string;
+}
+
+export interface UpdateCheckResult {
+  available: boolean;
+  currentVersion: string;
+  latestVersion?: string;
+  releaseUrl?: string;
+  downloadUrl?: string;
+  releaseNotes?: string;
+  error?: string;
 }
 
 export interface AppStateData {
@@ -175,7 +191,23 @@ export interface ElectronAPI {
   maximizeHub: () => Promise<void>;
   closeWindow: () => Promise<void>;
   openExternal: (url: string) => Promise<void>;
+  // Backup & Update Checks
+  checkForUpdates: () => Promise<UpdateCheckResult>;
+  exportBackup: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  importBackup: () => Promise<{ ok: boolean; state?: AppStateData; error?: string }>;
+  // Notion Sync & OAuth
   saveNotionSettings: (settings: Partial<NotionSettings>) => Promise<AppStateData>;
+  startNotionOAuth: (config?: {
+    clientId?: string;
+    proxyUrl?: string;
+  }) => Promise<{
+    ok: boolean;
+    workspaceName?: string;
+    botName?: string;
+    state?: AppStateData;
+    error?: string;
+  }>;
+  disconnectNotion: () => Promise<AppStateData>;
   testNotionConnection: (apiKey: string) => Promise<{
     ok: boolean;
     botName?: string;

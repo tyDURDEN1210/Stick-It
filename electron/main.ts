@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  dialog,
   globalShortcut,
   ipcMain,
   Menu,
@@ -28,7 +29,9 @@ import {
   NotionSettings,
   StickyNote,
   Topic,
+  UpdateCheckResult,
 } from '../src/types';
+import { performNotionBrowserOAuth } from './notionOAuth';
 import {
   createStickyNotesDatabase,
   performTwoWayNotionSync,
@@ -57,11 +60,45 @@ function getStorePath(): string {
   return path.join(app.getPath('userData'), 'stick-it-state.json');
 }
 
+function readStateJsonWithBackupFallback(mainFile: string): Partial<AppStateData> | null {
+  const bakFile = `${mainFile}.bak`;
+
+  if (fs.existsSync(mainFile)) {
+    try {
+      const raw = fs.readFileSync(mainFile, 'utf-8');
+      if (raw && raw.trim().length > 2) {
+        return JSON.parse(raw) as Partial<AppStateData>;
+      }
+    } catch (err) {
+      console.warn('Primary state file corrupted, attempting .bak recovery:', err);
+    }
+  }
+
+  if (fs.existsSync(bakFile)) {
+    try {
+      const rawBak = fs.readFileSync(bakFile, 'utf-8');
+      if (rawBak && rawBak.trim().length > 2) {
+        const recovered = JSON.parse(rawBak) as Partial<AppStateData>;
+        try {
+          fs.copyFileSync(bakFile, mainFile);
+        } catch {
+          // ignore restore copy error
+        }
+        return recovered;
+      }
+    } catch (err) {
+      console.error('Backup .bak state file also unreadable:', err);
+    }
+  }
+
+  return null;
+}
+
 function loadInitialState(): AppStateData {
   try {
     const file = getStorePath();
-    if (fs.existsSync(file)) {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as Partial<AppStateData>;
+    const parsed = readStateJsonWithBackupFallback(file);
+    if (parsed) {
       const loadedTopics = Array.isArray(parsed.topics) ? parsed.topics : [];
       const validTopicIds = new Set(loadedTopics.map((t) => t.id));
       // Keep only notes belonging to existing categories (or already in Trash); NEVER re-seed default sample notes on restart!
@@ -85,6 +122,11 @@ function loadInitialState(): AppStateData {
         hubTheme: parsed.hubTheme || 'corkboard',
         notion: {
           apiKey: parsed.notion?.apiKey || '',
+          authMethod: parsed.notion?.authMethod,
+          workspaceName: parsed.notion?.workspaceName,
+          botName: parsed.notion?.botName,
+          oauthClientId: parsed.notion?.oauthClientId,
+          oauthProxyUrl: parsed.notion?.oauthProxyUrl,
           databaseId: parsed.notion?.databaseId || '',
           databaseName: parsed.notion?.databaseName || '',
           syncMode: parsed.notion?.syncMode || 'category-notebook',
@@ -136,9 +178,108 @@ let appState: AppStateData = {
 
 function persistState(): void {
   try {
-    fs.writeFileSync(getStorePath(), JSON.stringify(appState, null, 2), 'utf-8');
+    const mainFile = getStorePath();
+    const tmpFile = `${mainFile}.tmp`;
+    const bakFile = `${mainFile}.bak`;
+    const serialized = JSON.stringify(appState, null, 2);
+    if (!serialized || serialized.length < 10) return;
+
+    fs.mkdirSync(path.dirname(mainFile), { recursive: true });
+    fs.writeFileSync(tmpFile, serialized, 'utf-8');
+
+    if (fs.existsSync(mainFile)) {
+      try {
+        const st = fs.statSync(mainFile);
+        if (st.size > 10) {
+          fs.copyFileSync(mainFile, bakFile);
+        }
+      } catch {
+        // ignore backup copy error
+      }
+    }
+
+    try {
+      fs.renameSync(tmpFile, mainFile);
+    } catch {
+      fs.copyFileSync(tmpFile, mainFile);
+      try {
+        fs.unlinkSync(tmpFile);
+      } catch {
+        // ignore
+      }
+    }
   } catch (e) {
     console.error('Failed to persist state:', e);
+  }
+}
+
+function applyWindowsStartupSetting(enabled: boolean): void {
+  if (!app.isPackaged) return;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: !!enabled,
+      path: process.execPath,
+    });
+  } catch (e) {
+    console.warn('Could not update Windows startup login item:', e);
+  }
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+async function checkGitHubForUpdates(): Promise<UpdateCheckResult> {
+  const currentVersion = app.getVersion();
+  try {
+    const res = await fetch(
+      'https://api.github.com/repos/tyDURDEN1210/Stick-It/releases/latest',
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `Stick-It-Desktop/${currentVersion}`,
+        },
+        signal: AbortSignal.timeout(6500),
+      }
+    );
+    if (!res.ok) {
+      return { available: false, currentVersion };
+    }
+    const data: any = await res.json();
+    const latestTag: string = data?.tag_name || '';
+    if (!latestTag) {
+      return { available: false, currentVersion };
+    }
+    const latestClean = latestTag.replace(/^v/i, '');
+    const isNewer = compareSemver(latestClean, currentVersion) > 0;
+    const setupAsset = (data?.assets || []).find((a: any) =>
+      /Setup.*\.exe$/i.test(a?.name || '')
+    );
+    return {
+      available: isNewer,
+      currentVersion,
+      latestVersion: latestClean,
+      releaseUrl: data?.html_url || 'https://github.com/tyDURDEN1210/Stick-It/releases/latest',
+      downloadUrl:
+        setupAsset?.browser_download_url ||
+        data?.html_url ||
+        'https://github.com/tyDURDEN1210/Stick-It/releases/latest',
+      releaseNotes: data?.body || '',
+    };
+  } catch (err: any) {
+    return {
+      available: false,
+      currentVersion,
+      error: err?.message || 'Offline',
+    };
   }
 }
 
@@ -800,6 +941,10 @@ function registerIpcHandlers(): void {
       }
     }
 
+    if (partial.launchAtStartup !== undefined) {
+      applyWindowsStartupSetting(partial.launchAtStartup);
+    }
+
     persistState();
     broadcastState();
     return appState;
@@ -1123,10 +1268,147 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.handle('app:checkForUpdates', () => {
+    return checkGitHubForUpdates();
+  });
+
+  ipcMain.handle('backup:export', async () => {
+    try {
+      const parentWin = hubWindow && !hubWindow.isDestroyed() ? hubWindow : undefined;
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const saveRes = await dialog.showSaveDialog(parentWin as any, {
+        title: 'Export Stick-It Notes Backup',
+        defaultPath: path.join(app.getPath('documents'), `Stick-It-Backup-${dateStamp}.json`),
+        filters: [{ name: 'Stick-It Backup JSON', extensions: ['json'] }],
+      });
+      if (saveRes.canceled || !saveRes.filePath) {
+        return { ok: false, error: 'Cancelled' };
+      }
+      // Exclude Notion API token from portable backup files so users never accidentally share secrets
+      const safeExport = {
+        app: 'Stick-It',
+        version: app.getVersion(),
+        exportedAt: new Date().toISOString(),
+        notes: appState.notes,
+        topics: appState.topics,
+        colors: appState.colors,
+        colorSizes: appState.colorSizes,
+        settings: appState.settings,
+        hubTheme: appState.hubTheme,
+      };
+      fs.writeFileSync(saveRes.filePath, JSON.stringify(safeExport, null, 2), 'utf-8');
+      return { ok: true, filePath: saveRes.filePath };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Failed to export backup' };
+    }
+  });
+
+  ipcMain.handle('backup:import', async () => {
+    try {
+      const parentWin = hubWindow && !hubWindow.isDestroyed() ? hubWindow : undefined;
+      const openRes = await dialog.showOpenDialog(parentWin as any, {
+        title: 'Restore Stick-It Notes Backup',
+        properties: ['openFile'],
+        filters: [{ name: 'Stick-It Backup JSON', extensions: ['json'] }],
+      });
+      if (openRes.canceled || openRes.filePaths.length === 0) {
+        return { ok: false, error: 'Cancelled' };
+      }
+      const raw = fs.readFileSync(openRes.filePaths[0], 'utf-8');
+      const imported = JSON.parse(raw);
+      if (!Array.isArray(imported?.notes) || !Array.isArray(imported?.topics)) {
+        return { ok: false, error: 'Selected file is not a valid Stick-It backup.' };
+      }
+      appState = {
+        ...appState,
+        notes: imported.notes,
+        topics: imported.topics,
+        colors:
+          Array.isArray(imported.colors) && imported.colors.length > 0
+            ? imported.colors
+            : appState.colors,
+        colorSizes:
+          imported.colorSizes && typeof imported.colorSizes === 'object'
+            ? imported.colorSizes
+            : appState.colorSizes,
+        settings: {
+          ...appState.settings,
+          ...(imported.settings || {}),
+        },
+        hubTheme: imported.hubTheme || appState.hubTheme,
+      };
+      persistState();
+      syncFloatingWindowsWithState();
+      broadcastState();
+      return { ok: true, state: appState };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Failed to import backup' };
+    }
+  });
+
   ipcMain.handle('notion:saveSettings', (_e, partial: Partial<NotionSettings>) => {
     appState.notion = {
       ...appState.notion,
       ...partial,
+    };
+    persistState();
+    configurePeriodicSync();
+    broadcastState();
+    return appState;
+  });
+
+  ipcMain.handle(
+    'notion:startOAuth',
+    async (_e, config?: { clientId?: string; proxyUrl?: string }) => {
+      const oauthRes = await performNotionBrowserOAuth({
+        clientId: config?.clientId || appState.notion.oauthClientId,
+        proxyUrl: config?.proxyUrl || appState.notion.oauthProxyUrl,
+        onFocusApp: () => {
+          openOrFocusHub();
+        },
+      });
+
+      if (!oauthRes.ok || !oauthRes.accessToken) {
+        return {
+          ok: false,
+          error: oauthRes.error || 'Notion OAuth sign-in did not complete.',
+        };
+      }
+
+      appState.notion = {
+        ...appState.notion,
+        apiKey: oauthRes.accessToken,
+        authMethod: 'oauth',
+        workspaceName: oauthRes.workspaceName,
+        oauthClientId: config?.clientId || appState.notion.oauthClientId,
+        oauthProxyUrl: config?.proxyUrl || appState.notion.oauthProxyUrl,
+        databaseId: '',
+        databaseName: '',
+      };
+      persistState();
+      configurePeriodicSync();
+      broadcastState();
+
+      const syncRes = await runNotionSync();
+      return {
+        ok: true,
+        workspaceName: oauthRes.workspaceName,
+        state: syncRes.state,
+      };
+    }
+  );
+
+  ipcMain.handle('notion:disconnect', () => {
+    appState.notion = {
+      ...appState.notion,
+      apiKey: '',
+      authMethod: undefined,
+      workspaceName: undefined,
+      botName: undefined,
+      databaseId: '',
+      databaseName: '',
+      lastSyncStatus: 'idle',
+      lastSyncMessage: 'Disconnected from Notion.',
     };
     persistState();
     configurePeriodicSync();
@@ -1159,25 +1441,38 @@ function registerIpcHandlers(): void {
   });
 }
 
-app.whenReady().then(() => {
-  const isFirstInstall = !fs.existsSync(getStorePath());
-  appState = loadInitialState();
-  if (isFirstInstall) {
-    persistState();
-  }
-  registerIpcHandlers();
-  setupTray();
-  openOrFocusHub();
-  syncFloatingWindowsWithState();
-  configurePeriodicSync();
+// Prevent multiple instances of Stick-It from spawning duplicate desktop sticky notes!
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
-  globalShortcut.register('CommandOrControl+Shift+N', () => {
-    createNewStickyNote(undefined, true);
-  });
-  globalShortcut.register('CommandOrControl+Shift+H', () => {
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
     openOrFocusHub();
   });
-});
+
+  app.whenReady().then(() => {
+    const storeFile = getStorePath();
+    const isFirstInstall = !fs.existsSync(storeFile) && !fs.existsSync(`${storeFile}.bak`);
+    appState = loadInitialState();
+    if (isFirstInstall) {
+      persistState();
+    }
+    applyWindowsStartupSetting(!!appState.settings.launchAtStartup);
+    registerIpcHandlers();
+    setupTray();
+    openOrFocusHub();
+    syncFloatingWindowsWithState();
+    configurePeriodicSync();
+
+    globalShortcut.register('CommandOrControl+Shift+N', () => {
+      createNewStickyNote(undefined, true);
+    });
+    globalShortcut.register('CommandOrControl+Shift+H', () => {
+      openOrFocusHub();
+    });
+  });
+}
 
 app.on('before-quit', () => {
   isQuitting = true;

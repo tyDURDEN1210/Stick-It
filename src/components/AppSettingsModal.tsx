@@ -1,5 +1,15 @@
-import React from 'react';
-import { MousePointer2, Pin, Sliders, Sparkles, X } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  Download,
+  HardDriveDownload,
+  MousePointer2,
+  Pin,
+  RefreshCw,
+  Sliders,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   CURSOR_STYLES,
   DEFAULT_APP_SETTINGS,
@@ -11,7 +21,7 @@ import {
   TAPE_STYLES,
 } from '../constants/themes';
 import { bridge } from '../services/bridge';
-import { AppSettings, AppStateData, CursorStyleId } from '../types';
+import { AppSettings, AppStateData, CursorStyleId, UpdateCheckResult } from '../types';
 
 interface AppSettingsModalProps {
   settings: AppSettings;
@@ -106,10 +116,39 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   onStateChange,
 }) => {
   const s = { ...DEFAULT_APP_SETTINGS, ...settings };
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
 
   const updateSetting = async (patch: Partial<AppSettings>) => {
     const next = await bridge.saveAppSettings(patch);
     onStateChange(next);
+  };
+
+  const handleExportBackup = async () => {
+    const res = await bridge.exportBackup();
+    if (res.ok && res.filePath) {
+      setBackupMsg(`✓ Backup saved to ${res.filePath}`);
+    } else if (res.error && res.error !== 'Cancelled') {
+      setBackupMsg(`Could not export: ${res.error}`);
+    }
+  };
+
+  const handleImportBackup = async () => {
+    const res = await bridge.importBackup();
+    if (res.ok && res.state) {
+      onStateChange(res.state);
+      setBackupMsg('✓ Backup restored! All sticky notes and categories updated.');
+    } else if (res.error && res.error !== 'Cancelled') {
+      setBackupMsg(`Could not import: ${res.error}`);
+    }
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    const res = await bridge.checkForUpdates();
+    setCheckingUpdate(false);
+    setUpdateInfo(res);
   };
 
   return (
@@ -228,6 +267,12 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
             </div>
 
             <div className="space-y-2">
+              <ToggleRow
+                title="Launch Stick-It automatically when Windows starts"
+                description="Re-opens your pinned sticky notes automatically whenever you sign into Windows"
+                checked={!!s.launchAtStartup}
+                onChange={(val) => updateSetting({ launchAtStartup: val })}
+              />
               <ToggleRow
                 title="Keep desktop sticky notes open when closing Hub"
                 description="Closing the Corkboard Hub leaves your pinned notes on screen (manageable from System Tray)"
@@ -350,6 +395,88 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   onChange={(e) => updateSetting({ defaultOpacity: Number(e.target.value) / 100 })}
                   className="w-full accent-amber-400 cursor-pointer"
                 />
+              </div>
+            </div>
+          </section>
+
+          {/* 4. Local Data Backup & Software Updates */}
+          <section className="space-y-2.5">
+            <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-amber-300/90 font-semibold">
+              <HardDriveDownload className="w-3.5 h-3.5" />
+              <span>Backups & App Updates</span>
+            </div>
+
+            <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-medium text-stone-100">Local Notes Backup</div>
+                  <div className="text-[11px] text-stone-400">
+                    Auto-saved with crash-safe recovery (.bak). Export or restore anytime.
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleExportBackup}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-stone-100 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Export</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleImportBackup}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-stone-100 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-stone-300" />
+                    <span>Restore</span>
+                  </button>
+                </div>
+              </div>
+
+              {backupMsg && (
+                <div className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-400/25 rounded-lg px-2.5 py-1.5">
+                  {backupMsg}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-medium text-stone-100">
+                    Software Version{' '}
+                    <span className="font-mono text-stone-400">
+                      v{updateInfo?.currentVersion || '1.1.0'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-stone-400">
+                    {updateInfo
+                      ? updateInfo.available
+                        ? `New version v${updateInfo.latestVersion} is ready to download!`
+                        : 'You are on the latest release.'
+                      : 'Check GitHub Releases for new Stick-It updates'}
+                  </div>
+                </div>
+
+                {updateInfo?.available && updateInfo.downloadUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => bridge.openExternal(updateInfo.downloadUrl!)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-300 hover:bg-amber-200 text-stone-950 font-semibold text-xs cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download v{updateInfo.latestVersion}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={handleCheckUpdates}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-stone-200 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
+                  </button>
+                )}
               </div>
             </div>
           </section>

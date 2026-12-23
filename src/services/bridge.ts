@@ -196,8 +196,29 @@ const fallbackAPI: ElectronAPI = {
   openExternal: async (url: string) => {
     window.open(url, '_blank', 'noopener,noreferrer');
   },
+  checkForUpdates: async () => ({
+    available: false,
+    currentVersion: '1.1.0',
+  }),
+  exportBackup: async () => ({
+    ok: false,
+    error: 'Backup export requires the Stick-It desktop app.',
+  }),
+  importBackup: async () => ({
+    ok: false,
+    error: 'Backup import requires the Stick-It desktop app.',
+  }),
   saveNotionSettings: async (partial: Partial<NotionSettings>) =>
     saveBrowserState({ ...browserState, notion: { ...browserState.notion, ...partial } }),
+  startNotionOAuth: async () => ({
+    ok: false,
+    error: 'Notion OAuth requires the Stick-It desktop app.',
+  }),
+  disconnectNotion: async () =>
+    saveBrowserState({
+      ...browserState,
+      notion: { ...browserState.notion, apiKey: '', databaseId: '' },
+    }),
   testNotionConnection: async () => ({
     ok: false,
     databases: [],

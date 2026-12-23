@@ -45,8 +45,16 @@ const api: ElectronAPI = {
   maximizeHub: () => ipcRenderer.invoke('window:maximizeHub'),
   closeWindow: () => ipcRenderer.invoke('window:closeCurrent'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
+  // Backup & Update Checks
+  checkForUpdates: () => ipcRenderer.invoke('app:checkForUpdates'),
+  exportBackup: () => ipcRenderer.invoke('backup:export'),
+  importBackup: () => ipcRenderer.invoke('backup:import'),
+  // Notion Sync & OAuth
   saveNotionSettings: (settings: Partial<NotionSettings>) =>
     ipcRenderer.invoke('notion:saveSettings', settings),
+  startNotionOAuth: (config?: { clientId?: string; proxyUrl?: string }) =>
+    ipcRenderer.invoke('notion:startOAuth', config),
+  disconnectNotion: () => ipcRenderer.invoke('notion:disconnect'),
   testNotionConnection: (apiKey: string) => ipcRenderer.invoke('notion:test', apiKey),
   createNotionDatabase: (apiKey: string, parentPageId: string) =>
     ipcRenderer.invoke('notion:createDb', apiKey, parentPageId),

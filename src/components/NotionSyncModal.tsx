@@ -6,11 +6,18 @@ import {
   Database,
   ExternalLink,
   FileStack,
+  KeyRound,
   Loader2,
+  LogIn,
+  LogOut,
   RefreshCw,
   Sparkles,
   X,
 } from 'lucide-react';
+import {
+  DEFAULT_NOTION_OAUTH_CLIENT_ID,
+  DEFAULT_NOTION_OAUTH_PROXY_URL,
+} from '../constants/oauth';
 import { bridge } from '../services/bridge';
 import {
   AppStateData,
@@ -25,6 +32,9 @@ interface NotionSyncModalProps {
   onStateChange: (next: AppStateData) => void;
 }
 
+const UUID_REGEX =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
 export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
   notion,
   onClose,
@@ -38,6 +48,15 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
   );
   const [autoSync, setAutoSync] = useState(notion.autoSync ?? true);
 
+  const [oauthClientId, setOauthClientId] = useState(
+    notion.oauthClientId || DEFAULT_NOTION_OAUTH_CLIENT_ID
+  );
+  const [oauthProxyUrl, setOauthProxyUrl] = useState(
+    notion.oauthProxyUrl || DEFAULT_NOTION_OAUTH_PROXY_URL
+  );
+  const [showOAuthSetup, setShowOAuthSetup] = useState(false);
+
+  const [oauthLoading, setOauthLoading] = useState(false);
   const [testing, setTesting] = useState(false);
   const [creatingDb, setCreatingDb] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -45,7 +64,11 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
   const [workspaceInfo, setWorkspaceInfo] = useState<{
     botName?: string;
     workspaceName?: string;
-  } | null>(null);
+  } | null>(
+    notion.workspaceName
+      ? { botName: notion.botName, workspaceName: notion.workspaceName }
+      : null
+  );
   const [databases, setDatabases] = useState<NotionTargetOption[]>([]);
   const [pages, setPages] = useState<NotionTargetOption[]>([]);
   const [selectedParentPageId, setSelectedParentPageId] = useState('');
@@ -61,11 +84,64 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
       : null
   );
 
+  const hasConfiguredOAuth = !!(oauthClientId.trim() && oauthProxyUrl.trim());
+  const looksLikeClientIdInTokenBox = UUID_REGEX.test(apiKey.trim());
+
+  const handleBrowserOAuthSignIn = async () => {
+    setOauthLoading(true);
+    setFeedback(null);
+    const res = await bridge.startNotionOAuth({
+      clientId: oauthClientId.trim(),
+      proxyUrl: oauthProxyUrl.trim(),
+    });
+    setOauthLoading(false);
+
+    if (!res.ok) {
+      setFeedback({
+        type: 'error',
+        text: res.error || 'Could not complete Notion sign-in.',
+      });
+      return;
+    }
+
+    if (res.state) {
+      onStateChange(res.state);
+      setApiKey(res.state.notion.apiKey);
+      setDatabaseId(res.state.notion.databaseId);
+      setDatabaseName(res.state.notion.databaseName || '');
+    }
+    setWorkspaceInfo({ workspaceName: res.workspaceName });
+    setFeedback({
+      type: 'success',
+      text: `✓ Connected to "${res.workspaceName}" via Notion Sign-In and synced your notebooks!`,
+    });
+  };
+
+  const handleDisconnect = async () => {
+    const next = await bridge.disconnectNotion();
+    onStateChange(next);
+    setApiKey('');
+    setDatabaseId('');
+    setDatabaseName('');
+    setWorkspaceInfo(null);
+    setPages([]);
+    setDatabases([]);
+    setFeedback({ type: 'info', text: 'Disconnected from Notion.' });
+  };
+
   const handleTestConnection = async () => {
     if (!apiKey.trim()) {
       setFeedback({ type: 'error', text: 'Paste your Notion Internal Integration Secret first.' });
       return;
     }
+    if (looksLikeClientIdInTokenBox) {
+      setFeedback({
+        type: 'error',
+        text: 'That looks like a Client ID (UUID). Copy the "API token" starting with ntn_... or secret_... instead!',
+      });
+      return;
+    }
+
     setTesting(true);
     setFeedback(null);
     const res = await bridge.testNotionConnection(apiKey.trim());
@@ -100,19 +176,22 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
       setSelectedParentPageId(res.pages[0].id);
     }
 
-    const nextState = await bridge.saveNotionSettings({ apiKey: apiKey.trim() });
+    const nextState = await bridge.saveNotionSettings({
+      apiKey: apiKey.trim(),
+      authMethod: 'token',
+      botName: res.botName,
+      workspaceName: res.workspaceName,
+    });
     onStateChange(nextState);
 
     setFeedback({
-      type: 'success',
+      type: res.pages.length === 0 && res.databases.length === 0 ? 'info' : 'success',
       text:
         res.pages.length === 0 && res.databases.length === 0
-          ? `Connected to "${res.workspaceName}", but 0 pages are shared with "${res.botName}" yet. In Notion, open a page → ••• → Connections → add "${res.botName}", then click Load Workspace again.`
+          ? `Authenticated with "${res.workspaceName}", but 0 pages are shared yet. Open Notion → Content access (or ••• → Connections on a page) → select a page → click Load Workspace again.`
           : `Connected to "${res.workspaceName}" (${res.pages.length} page${
               res.pages.length === 1 ? '' : 's'
-            }, ${res.databases.length} database${
-              res.databases.length === 1 ? '' : 's'
-            } shared).`,
+            } ready). Click "Save & Sync Now" below!`,
     });
   };
 
@@ -152,19 +231,29 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
   };
 
   const handleSaveAndSync = async () => {
+    if (looksLikeClientIdInTokenBox) {
+      setFeedback({
+        type: 'error',
+        text: 'That looks like a Client ID (UUID) in Step 1. Paste the ntn_... API Token instead!',
+      });
+      return;
+    }
+
     const saved = await bridge.saveNotionSettings({
       apiKey: apiKey.trim(),
       databaseId: databaseId.trim(),
       databaseName,
       syncMode,
       autoSync,
+      oauthClientId: oauthClientId.trim(),
+      oauthProxyUrl: oauthProxyUrl.trim(),
     });
     onStateChange(saved);
 
     if (!apiKey.trim() || (syncMode === 'per-note' && !databaseId.trim())) {
       setFeedback({
         type: 'info',
-        text: 'Settings saved. Paste your Integration Secret above to sync.',
+        text: 'Settings saved. Connect Notion above to start syncing.',
       });
       return;
     }
@@ -207,54 +296,62 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
             <div>
               <h2 className="text-sm font-semibold">Two-Way Notion Workspace Sync</h2>
               <p className="text-xs text-stone-400">
-                Sync categories into clean Notion subject notebooks
+                Each user connects their own private Notion workspace
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-white/10 text-stone-400 hover:text-white cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {notion.apiKey && (
+              <button
+                type="button"
+                onClick={handleDisconnect}
+                title="Disconnect Notion account from this device"
+                className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-rose-500/20 text-stone-400 hover:text-rose-200 text-[11px] cursor-pointer"
+              >
+                <LogOut className="w-3 h-3" />
+                <span>Disconnect</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-stone-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
         <div className="p-5 space-y-4 max-h-[76vh] overflow-y-auto note-scroll text-xs">
-          {/* Quick 3-Step Guide */}
-          <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3.5 space-y-1.5 text-stone-300">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-amber-200">Quick 60-Second Setup</span>
+          {/* 1-Click Browser OAuth Card (Shown prominently when configured, or configurable) */}
+          {hasConfiguredOAuth && (
+            <div className="rounded-xl bg-amber-400/10 border border-amber-300/30 p-3.5 flex items-center justify-between gap-3">
+              <div>
+                <div className="font-semibold text-amber-100 text-xs">
+                  1-Click Notion Sign-In
+                </div>
+                <div className="text-[11px] text-stone-300">
+                  Authorize in your browser and choose which Notion page to use.
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => bridge.openExternal('https://www.notion.so/profile/integrations')}
-                className="flex items-center gap-1 text-amber-300 hover:underline cursor-pointer"
+                disabled={oauthLoading}
+                onClick={handleBrowserOAuthSignIn}
+                className="px-3.5 py-2 rounded-xl bg-amber-300 hover:bg-amber-200 text-stone-950 font-semibold text-xs flex items-center gap-1.5 shadow cursor-pointer shrink-0 disabled:opacity-50"
               >
-                <span>Open Notion Integrations</span>
-                <ExternalLink className="w-3 h-3" />
+                {oauthLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <LogIn className="w-3.5 h-3.5" />
+                )}
+                <span>{oauthLoading ? 'Waiting...' : 'Sign in with Notion'}</span>
               </button>
             </div>
-            <ol className="list-decimal list-inside space-y-1 text-[11.5px] text-stone-400">
-              <li>
-                Create an internal integration at Notion & copy its{' '}
-                <code className="text-stone-200 bg-white/10 px-1 rounded">ntn_...</code> secret.
-              </li>
-              <li>
-                In Notion, open a parent Page (e.g. <i>My Notebooks</i>) → click{' '}
-                <b className="text-stone-200">••• → Connections</b> → add your integration{' '}
-                <span className="text-stone-400">
-                  (or select a page under the <b className="text-stone-200">Access</b> tab on Notion’s integration page)
-                </span>
-                .
-              </li>
-              <li>
-                Paste your token below → pick that Notion Page → click <b>Save & Sync Now</b>!
-              </li>
-            </ol>
-          </div>
+          )}
 
-          {/* Sync Structure Selector: Category Notebook (Default) vs Per-Note */}
+          {/* Sync Structure Selector */}
           <div className="space-y-1.5">
             <label className="block font-medium text-stone-300">Sync Organization</label>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -296,10 +393,40 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
             </div>
           </div>
 
+          {/* Quick 3-Step Guide for Personal API Token */}
+          <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3.5 space-y-1.5 text-stone-300">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-amber-200 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Quick 60-Second Notion Token Setup</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => bridge.openExternal('https://www.notion.so/profile/integrations')}
+                className="flex items-center gap-1 text-amber-300 hover:underline cursor-pointer"
+              >
+                <span>Open Notion Integrations</span>
+                <ExternalLink className="w-3 h-3" />
+              </button>
+            </div>
+            <ol className="list-decimal list-inside space-y-1 text-[11.5px] text-stone-400">
+              <li>
+                Create an <b>Internal</b> integration & copy its{' '}
+                <code className="text-stone-200 bg-white/10 px-1 rounded">ntn_...</code> API token.
+              </li>
+              <li>
+                Click the <b className="text-stone-200">Content access</b> tab on that Notion screen → select a Notion Page (e.g. <i>Stick-It</i>) → <b>Save</b>.
+              </li>
+              <li>
+                Paste your <code className="text-stone-200">ntn_...</code> token below and click <b>Save & Sync Now</b> (no Page ID needed!).
+              </li>
+            </ol>
+          </div>
+
           {/* Step 1: Integration Secret */}
           <div className="space-y-1.5">
             <label className="block font-medium text-stone-300">
-              1. Notion Internal Integration Secret
+              1. Notion API Token (<code className="text-amber-200">ntn_...</code>)
             </label>
             <div className="flex gap-2">
               <input
@@ -307,7 +434,11 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
                 placeholder="ntn_... or secret_..."
-                className="flex-1 rounded-lg bg-stone-950 border border-white/15 px-3 py-2 text-xs text-stone-100 focus:outline-none focus:border-amber-400"
+                className={`flex-1 rounded-lg bg-stone-950 border px-3 py-2 text-xs text-stone-100 focus:outline-none ${
+                  looksLikeClientIdInTokenBox
+                    ? 'border-rose-400'
+                    : 'border-white/15 focus:border-amber-400'
+                }`}
               />
               <button
                 type="button"
@@ -320,22 +451,28 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
                 ) : (
                   <Database className="w-3.5 h-3.5 text-amber-300" />
                 )}
-                <span>Load Workspace</span>
+                <span>Load Pages</span>
               </button>
             </div>
+            {looksLikeClientIdInTokenBox && (
+              <div className="text-[11px] text-rose-300">
+                ⚠️ That looks like a <b>Client ID</b>. Copy the <b>API token</b> starting with{' '}
+                <code>ntn_...</code> instead!
+              </div>
+            )}
             {workspaceInfo && (
               <div className="text-[11px] text-emerald-300">
-                ✓ Connected as <b>{workspaceInfo.botName}</b> in{' '}
+                ✓ Connected{workspaceInfo.botName ? ` as ${workspaceInfo.botName}` : ''} in{' '}
                 <b>{workspaceInfo.workspaceName}</b>
               </div>
             )}
           </div>
 
-          {/* Step 2: Target Notion Parent Page (or Database) */}
-          <div className="space-y-2.5 pt-1">
+          {/* Step 2: Target Notion Parent Page (Auto-discovered if left blank!) */}
+          <div className="space-y-2 pt-0.5">
             <label className="block font-medium text-stone-300">
               {syncMode === 'category-notebook'
-                ? '2. Parent Notion Page (or Database) for Your Category Notebooks'
+                ? '2. Parent Notion Page (auto-detected if you shared 1 page)'
                 : '2. Target Notion Database'}
             </label>
 
@@ -350,14 +487,11 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
                 className="w-full rounded-lg bg-stone-950 border border-white/15 px-3 py-2 text-xs text-stone-100 focus:outline-none focus:border-amber-400"
               >
                 <option value="">
-                  {syncMode === 'category-notebook'
-                    ? '— Select a shared Notion Page (notebooks will be created inside it) —'
-                    : '— Select a shared Notion Database —'}
+                  — Auto-detect shared Notion Page —
                 </option>
                 {combinedTargets.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {item.type === 'page' ? '📄 Page:' : '🗂️ Database:'} {item.title} (
-                    {item.id.slice(0, 8)}...)
+                    {item.type === 'page' ? '📄 Page:' : '🗂️ Database:'} {item.title}
                   </option>
                 ))}
               </select>
@@ -367,7 +501,11 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
               type="text"
               value={databaseId}
               onChange={(e) => setDatabaseId(e.target.value)}
-              placeholder="Or paste any shared Notion Page link, Database link, or ID..."
+              placeholder={
+                syncMode === 'category-notebook'
+                  ? 'Leave blank to auto-detect your shared page (or paste a Notion Page link)...'
+                  : 'Paste Notion Database link or ID...'
+              }
               className="w-full rounded-lg bg-stone-950 border border-white/15 px-3 py-2 text-xs font-mono text-stone-200 focus:outline-none focus:border-amber-400"
             />
 
@@ -422,6 +560,37 @@ export const NotionSyncModal: React.FC<NotionSyncModalProps> = ({
               className="w-4 h-4 accent-amber-400 cursor-pointer"
             />
           </label>
+
+          {/* Optional Advanced OAuth Proxy Endpoint Drawer */}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setShowOAuthSetup((v) => !v)}
+              className="text-[11px] text-stone-500 hover:text-stone-300 underline cursor-pointer"
+            >
+              {showOAuthSetup
+                ? 'Hide Public OAuth Server Settings'
+                : 'Using a custom Public OAuth Server? Configure here'}
+            </button>
+            {showOAuthSetup && (
+              <div className="mt-2 rounded-xl bg-white/[0.03] border border-white/10 p-3 space-y-2">
+                <input
+                  type="text"
+                  value={oauthClientId}
+                  onChange={(e) => setOauthClientId(e.target.value)}
+                  placeholder="Public Notion OAuth Client ID"
+                  className="w-full rounded-lg bg-stone-950 border border-white/15 px-2.5 py-1.5 text-xs font-mono text-stone-200"
+                />
+                <input
+                  type="text"
+                  value={oauthProxyUrl}
+                  onChange={(e) => setOauthProxyUrl(e.target.value)}
+                  placeholder="Token Exchange Proxy URL (https://.../api/notion-token)"
+                  className="w-full rounded-lg bg-stone-950 border border-white/15 px-2.5 py-1.5 text-xs font-mono text-stone-200"
+                />
+              </div>
+            )}
+          </div>
 
           {/* Status Feedback Banner */}
           {feedback && (
