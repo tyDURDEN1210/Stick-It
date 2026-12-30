@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_COLOR_SPECS,
+  formatShortcutLabel,
   resolvePalette,
 } from '../constants/themes';
 import { bridge } from '../services/bridge';
@@ -627,13 +628,13 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
               <div className="flex items-center justify-between">
                 <span>New Floating Note</span>
                 <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-stone-200 font-mono text-[10px]">
-                  Ctrl+Shift+N
+                  {formatShortcutLabel(settings.newNoteShortcut)}
                 </kbd>
               </div>
               <div className="flex items-center justify-between">
                 <span>Open Hub</span>
                 <kbd className="px-1.5 py-0.5 rounded bg-white/10 text-stone-200 font-mono text-[10px]">
-                  Ctrl+Shift+H
+                  {formatShortcutLabel(settings.openHubShortcut)}
                 </kbd>
               </div>
             </div>
@@ -874,6 +875,7 @@ export const HubBoard: React.FC<HubBoardProps> = ({ state, onStateChange }) => {
       {appSettingsOpen && (
         <AppSettingsModal
           settings={settings}
+          topics={state.topics}
           onClose={() => setAppSettingsOpen(false)}
           onStateChange={onStateChange}
         />

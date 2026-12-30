@@ -24,12 +24,31 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   keepNotesOnHubClose: true,
   corkboardTilt: true,
   launchAtStartup: false,
+  newNoteShortcut: 'CommandOrControl+Shift+N',
+  openHubShortcut: 'CommandOrControl+Shift+H',
+  hotkeyTopicId: '',
+  quickDockEnabled: true,
   defaultFont: 'handwritten',
   defaultFontSize: DEFAULT_FONT_SIZE,
   defaultTape: 'masking',
   defaultTexture: 'lined',
   defaultOpacity: 1,
 };
+
+export function formatShortcutLabel(accelerator?: string): string {
+  if (!accelerator || !accelerator.trim()) return 'Off';
+  return accelerator
+    .split('+')
+    .map((part) => {
+      const p = part.trim();
+      if (/^commandorcontrol$/i.test(p) || /^cmdorctrl$/i.test(p)) return 'Ctrl';
+      if (/^super$/i.test(p) || /^meta$/i.test(p) || /^command$/i.test(p)) return 'Win';
+      if (/^control$/i.test(p)) return 'Ctrl';
+      if (/^arrow/i.test(p)) return p.replace(/^arrow/i, '');
+      return p.length === 1 ? p.toUpperCase() : p;
+    })
+    .join('+');
+}
 
 export const CURSOR_STYLES: {
   id: CursorStyleId;

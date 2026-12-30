@@ -6,10 +6,12 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  powerMonitor,
   screen,
   shell,
   Tray,
 } from 'electron';
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,6 +21,7 @@ import {
   DEFAULT_COLOR_SPECS,
   DEFAULT_FONT_SIZE,
   DEFAULT_TOPICS,
+  formatShortcutLabel,
 } from '../src/constants/themes';
 import {
   AppSettings,
@@ -27,6 +30,8 @@ import {
   CustomColorSpec,
   NoteBounds,
   NotionSettings,
+  QuickDockMode,
+  ShortcutRegistrationStatus,
   StickyNote,
   Topic,
   UpdateCheckResult,
@@ -50,6 +55,24 @@ let hubWindow: BrowserWindow | null = null;
 const noteWindows = new Map<string, BrowserWindow>();
 let stylePopupWindow: BrowserWindow | null = null;
 let stylePopupNoteId: string | null = null;
+let quickDockWindow: BrowserWindow | null = null;
+let quickDockMode: QuickDockMode = 'collapsed';
+let quickDockDotCount = 1;
+let dockLeavePollTimer: NodeJS.Timeout | null = null;
+let dockForceCollapseFallbackTimer: NodeJS.Timeout | null = null;
+let dockOutsideSince: number | null = null;
+let dockTopmostKeepAlive: NodeJS.Timeout | null = null;
+let isBumpingDockTop = false;
+let cachedTaskbarAnchor: {
+  anchorRight: number;
+  taskbarTop: number;
+  taskbarHeight: number;
+} | null = null;
+let shortcutsPaused = false;
+let shortcutStatus: ShortcutRegistrationStatus = {
+  newNote: { accelerator: DEFAULT_APP_SETTINGS.newNoteShortcut, ok: true },
+  openHub: { accelerator: DEFAULT_APP_SETTINGS.openHubShortcut, ok: true },
+};
 let tray: Tray | null = null;
 let isQuitting = false;
 let syncTimer: NodeJS.Timeout | null = null;
@@ -295,7 +318,410 @@ function broadcastState(): void {
   if (stylePopupWindow && !stylePopupWindow.isDestroyed()) {
     stylePopupWindow.webContents.send('state:updated', appState);
   }
+  if (quickDockWindow && !quickDockWindow.isDestroyed()) {
+    quickDockWindow.webContents.send('state:updated', appState);
+    if (quickDockMode === 'expanded') {
+      const nextCount = Math.max(1, appState.topics.length);
+      if (nextCount !== quickDockDotCount) {
+        quickDockDotCount = nextCount;
+        quickDockWindow.setBounds(computeQuickDockBounds(quickDockMode, quickDockDotCount));
+      }
+    }
+  }
   rebuildTrayMenu();
+}
+
+function stopDockLeavePoll(): void {
+  if (dockLeavePollTimer) {
+    clearInterval(dockLeavePollTimer);
+    dockLeavePollTimer = null;
+  }
+  if (dockForceCollapseFallbackTimer) {
+    clearTimeout(dockForceCollapseFallbackTimer);
+    dockForceCollapseFallbackTimer = null;
+  }
+  dockOutsideSince = null;
+}
+
+function stopDockTopmostKeepAlive(): void {
+  if (dockTopmostKeepAlive) {
+    clearInterval(dockTopmostKeepAlive);
+    dockTopmostKeepAlive = null;
+  }
+}
+
+function bumpQuickDockToTop(): void {
+  if (
+    isBumpingDockTop ||
+    quickDockMode === 'creating' ||
+    !quickDockWindow ||
+    quickDockWindow.isDestroyed()
+  ) {
+    return;
+  }
+  isBumpingDockTop = true;
+  try {
+    if (!quickDockWindow.isAlwaysOnTop()) {
+      quickDockWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+    }
+    quickDockWindow.moveTop();
+  } finally {
+    isBumpingDockTop = false;
+  }
+}
+
+function startDockTopmostKeepAlive(): void {
+  stopDockTopmostKeepAlive();
+  dockTopmostKeepAlive = setInterval(() => {
+    bumpQuickDockToTop();
+  }, 35);
+}
+
+function refreshWindowsTaskbarMetrics(): void {
+  if (process.platform !== 'win32') return;
+  const psScript = [
+    'Add-Type -TypeDefinition @"',
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public class StickItTrayRect {',
+    '  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }',
+    '  [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);',
+    '  [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);',
+    '  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);',
+    '}',
+    '"@',
+    '$tray = [StickItTrayRect]::FindWindow("Shell_TrayWnd", $null)',
+    '$notify = [StickItTrayRect]::FindWindowEx($tray, [IntPtr]::Zero, "TrayNotifyWnd", $null)',
+    '$r1 = New-Object StickItTrayRect+RECT; [void][StickItTrayRect]::GetWindowRect($tray, [ref]$r1)',
+    '$r2 = New-Object StickItTrayRect+RECT; [void][StickItTrayRect]::GetWindowRect($notify, [ref]$r2)',
+    'Write-Output "$($r1.Left),$($r1.Top),$($r1.Right),$($r1.Bottom)|$($r2.Left),$($r2.Top),$($r2.Right),$($r2.Bottom)"',
+  ].join('; ');
+
+  execFile(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
+    { timeout: 5000, windowsHide: true },
+    (err, stdout) => {
+      if (err || !stdout) return;
+      const line = stdout.trim().split(/\r?\n/).pop() || '';
+      const parts = line.split('|');
+      if (parts.length !== 2) return;
+      const tb = parts[0].split(',').map((n) => parseInt(n.trim(), 10));
+      const nf = parts[1].split(',').map((n) => parseInt(n.trim(), 10));
+      if (tb.length !== 4 || nf.length !== 4) return;
+      const [tbLeft, tbTop, tbRight, tbBottom] = tb;
+      const [nfLeft] = nf;
+      const tbWidth = tbRight - tbLeft;
+      const tbHeight = tbBottom - tbTop;
+      if (tbWidth <= 0 || tbHeight <= 0 || nfLeft <= tbLeft || nfLeft >= tbRight) return;
+
+      const display = screen.getPrimaryDisplay();
+      const rawScale = tbWidth / display.bounds.width;
+      const scale = rawScale > 0.25 && rawScale < 4 ? rawScale : 1;
+
+      const notifyLeftDip = Math.round(nfLeft / scale);
+      const taskbarTopDip = Math.round(tbTop / scale);
+      const taskbarHeightDip = Math.round(tbHeight / scale);
+
+      cachedTaskbarAnchor = {
+        anchorRight: notifyLeftDip - 6,
+        taskbarTop: taskbarTopDip,
+        taskbarHeight: taskbarHeightDip,
+      };
+      repositionQuickDock();
+    }
+  );
+}
+
+function computeQuickDockBounds(
+  mode: QuickDockMode,
+  dotCount: number
+): { x: number; y: number; width: number; height: number } {
+  const display = screen.getPrimaryDisplay();
+  const b = display.bounds;
+  const wa = display.workArea;
+
+  let anchorRight: number;
+  let taskbarTop: number;
+  let taskbarHeight: number;
+
+  if (cachedTaskbarAnchor) {
+    anchorRight = cachedTaskbarAnchor.anchorRight;
+    taskbarTop = cachedTaskbarAnchor.taskbarTop;
+    taskbarHeight = cachedTaskbarAnchor.taskbarHeight;
+  } else {
+    taskbarHeight = b.height > wa.height && wa.y === b.y ? b.height - wa.height : 48;
+    taskbarTop = b.y + b.height - taskbarHeight;
+    anchorRight = b.x + b.width - 320;
+  }
+
+  const iconSize = Math.min(40, Math.max(32, taskbarHeight - 8));
+  const iconTop = Math.round(taskbarTop + (taskbarHeight - iconSize) / 2);
+  const iconBottom = iconTop + iconSize;
+  const iconLeft = anchorRight - iconSize;
+  const iconCenterX = iconLeft + Math.round(iconSize / 2);
+
+  const maxHalf = Math.max(
+    iconSize / 2,
+    Math.min(iconCenterX - (b.x + 8), b.x + b.width - 8 - iconCenterX)
+  );
+  const evenClampedWidth = (desired: number) => {
+    const w = Math.min(desired, Math.floor(maxHalf * 2));
+    return w % 2 === 0 ? w : w - 1;
+  };
+
+  if (mode === 'expanded') {
+    const desiredW = Math.min(420, Math.max(184, 72 + Math.max(1, dotCount) * 23));
+    const width = evenClampedWidth(desiredW);
+    const height = iconSize + 84;
+    return {
+      x: Math.round(iconCenterX - width / 2),
+      y: iconBottom - height,
+      width,
+      height,
+    };
+  }
+  if (mode === 'creating') {
+    const desiredW = Math.max(304, Math.min(420, 72 + Math.max(1, dotCount) * 23));
+    const width = evenClampedWidth(desiredW);
+    const height = iconSize + 296;
+    return {
+      x: Math.round(iconCenterX - width / 2),
+      y: iconBottom - height,
+      width,
+      height,
+    };
+  }
+  return { x: iconLeft, y: iconTop, width: iconSize, height: iconSize };
+}
+
+function repositionQuickDock(): void {
+  if (!quickDockWindow || quickDockWindow.isDestroyed()) return;
+  quickDockWindow.setBounds(computeQuickDockBounds(quickDockMode, quickDockDotCount));
+}
+
+function setQuickDockMode(mode: QuickDockMode, dotCount?: number): void {
+  if (dockForceCollapseFallbackTimer) {
+    clearTimeout(dockForceCollapseFallbackTimer);
+    dockForceCollapseFallbackTimer = null;
+  }
+  if (typeof dotCount === 'number' && dotCount > 0) {
+    quickDockDotCount = dotCount;
+  } else {
+    quickDockDotCount = Math.max(1, appState.topics.length);
+  }
+  quickDockMode = mode;
+
+  if (!quickDockWindow || quickDockWindow.isDestroyed()) {
+    stopDockLeavePoll();
+    return;
+  }
+
+  quickDockWindow.setBounds(computeQuickDockBounds(quickDockMode, quickDockDotCount));
+
+  if (mode === 'creating') {
+    stopDockLeavePoll();
+    quickDockWindow.setFocusable(true);
+    quickDockWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+    quickDockWindow.show();
+    quickDockWindow.focus();
+  } else if (mode === 'expanded') {
+    quickDockWindow.setFocusable(false);
+    quickDockWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+    stopDockLeavePoll();
+    dockLeavePollTimer = setInterval(() => {
+      if (!quickDockWindow || quickDockWindow.isDestroyed() || quickDockMode !== 'expanded') {
+        stopDockLeavePoll();
+        return;
+      }
+      const cursor = screen.getCursorScreenPoint();
+      const b = quickDockWindow.getBounds();
+      const margin = 10;
+      const inside =
+        cursor.x >= b.x - margin &&
+        cursor.x <= b.x + b.width + margin &&
+        cursor.y >= b.y - margin &&
+        cursor.y <= b.y + b.height + margin;
+
+      if (inside) {
+        dockOutsideSince = null;
+      } else if (dockOutsideSince === null) {
+        dockOutsideSince = Date.now();
+      } else if (Date.now() - dockOutsideSince >= 220) {
+        if (dockLeavePollTimer) {
+          clearInterval(dockLeavePollTimer);
+          dockLeavePollTimer = null;
+        }
+        dockOutsideSince = null;
+        if (quickDockWindow && !quickDockWindow.isDestroyed()) {
+          quickDockWindow.webContents.send('quickDock:forceCollapse');
+        }
+        dockForceCollapseFallbackTimer = setTimeout(() => {
+          dockForceCollapseFallbackTimer = null;
+          if (quickDockMode === 'expanded') {
+            setQuickDockMode('collapsed');
+          }
+        }, 320);
+      }
+    }, 120);
+  } else {
+    stopDockLeavePoll();
+    quickDockWindow.setFocusable(false);
+    quickDockWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+  }
+}
+
+function syncQuickDockWithSetting(): void {
+  if (!appState.settings.quickDockEnabled) {
+    stopDockLeavePoll();
+    stopDockTopmostKeepAlive();
+    if (quickDockWindow && !quickDockWindow.isDestroyed()) {
+      quickDockWindow.close();
+    }
+    quickDockWindow = null;
+    quickDockMode = 'collapsed';
+    return;
+  }
+
+  if (quickDockWindow && !quickDockWindow.isDestroyed()) {
+    repositionQuickDock();
+    refreshWindowsTaskbarMetrics();
+    return;
+  }
+
+  quickDockMode = 'collapsed';
+  quickDockDotCount = Math.max(1, appState.topics.length);
+  const bounds = computeQuickDockBounds('collapsed', quickDockDotCount);
+
+  quickDockWindow = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: false,
+    alwaysOnTop: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: getPreloadPath(),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  quickDockWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+  quickDockWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  if (process.platform === 'win32') {
+    const onPosChange = () => {
+      if (!isBumpingDockTop && quickDockMode !== 'creating') {
+        setImmediate(bumpQuickDockToTop);
+      }
+    };
+    quickDockWindow.hookWindowMessage(0x0046, onPosChange); // WM_WINDOWPOSCHANGING
+    quickDockWindow.hookWindowMessage(0x0047, onPosChange); // WM_WINDOWPOSCHANGED
+  }
+  quickDockWindow.loadURL(getAppUrl('/dock'));
+  startDockTopmostKeepAlive();
+  refreshWindowsTaskbarMetrics();
+
+  quickDockWindow.on('closed', () => {
+    stopDockLeavePoll();
+    stopDockTopmostKeepAlive();
+    quickDockWindow = null;
+    quickDockMode = 'collapsed';
+  });
+}
+
+function pickTopicForHotkey(): Topic | undefined {
+  const topics = appState.topics;
+  if (topics.length === 0) return undefined;
+
+  if (appState.settings.hotkeyTopicId) {
+    const preferred = topics.find((t) => t.id === appState.settings.hotkeyTopicId);
+    if (preferred) return preferred;
+  }
+
+  const validTopicIds = new Set(topics.map((t) => t.id));
+  const recentNote = appState.notes
+    .filter((n) => !n.archived && validTopicIds.has(n.topicId))
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0];
+
+  if (recentNote) {
+    return topics.find((t) => t.id === recentNote.topicId);
+  }
+  return topics[0];
+}
+
+function registerGlobalShortcuts(): void {
+  globalShortcut.unregisterAll();
+
+  const newNoteAccel = (appState.settings.newNoteShortcut ?? '').trim();
+  const openHubAccel = (appState.settings.openHubShortcut ?? '').trim();
+
+  if (shortcutsPaused) {
+    shortcutStatus = {
+      newNote: { accelerator: newNoteAccel, ok: true },
+      openHub: { accelerator: openHubAccel, ok: true },
+    };
+    return;
+  }
+
+  const nextStatus: ShortcutRegistrationStatus = {
+    newNote: { accelerator: newNoteAccel, ok: true },
+    openHub: { accelerator: openHubAccel, ok: true },
+  };
+
+  if (newNoteAccel) {
+    try {
+      const ok = globalShortcut.register(newNoteAccel, () => {
+        const topic = pickTopicForHotkey();
+        createNewStickyNote(
+          topic ? { topicId: topic.id, color: topic.color } : undefined,
+          true
+        );
+      });
+      nextStatus.newNote = ok
+        ? { accelerator: newNoteAccel, ok: true }
+        : {
+            accelerator: newNoteAccel,
+            ok: false,
+            error: 'Already in use by Windows or another app.',
+          };
+    } catch (err: any) {
+      nextStatus.newNote = {
+        accelerator: newNoteAccel,
+        ok: false,
+        error: err?.message || 'Invalid shortcut key combination.',
+      };
+    }
+  }
+
+  if (openHubAccel) {
+    try {
+      const ok = globalShortcut.register(openHubAccel, () => {
+        openOrFocusHub();
+      });
+      nextStatus.openHub = ok
+        ? { accelerator: openHubAccel, ok: true }
+        : {
+            accelerator: openHubAccel,
+            ok: false,
+            error: 'Already in use by Windows or another app.',
+          };
+    } catch (err: any) {
+      nextStatus.openHub = {
+        accelerator: openHubAccel,
+        ok: false,
+        error: err?.message || 'Invalid shortcut key combination.',
+      };
+    }
+  }
+
+  shortcutStatus = nextStatus;
 }
 
 function getAppUrl(hashRoute: string): string {
@@ -500,7 +926,11 @@ export function openOrFocusHub(): BrowserWindow {
 
   hubWindow.on('close', (e) => {
     const hasPinnedNotes = appState.notes.some((n) => !n.archived && n.isPinnedToDesktop);
-    if (!isQuitting && hasPinnedNotes && appState.settings.keepNotesOnHubClose) {
+    if (
+      !isQuitting &&
+      (hasPinnedNotes || appState.settings.quickDockEnabled) &&
+      appState.settings.keepNotesOnHubClose
+    ) {
       e.preventDefault();
       hubWindow?.hide();
     } else if (!appState.settings.keepNotesOnHubClose) {
@@ -508,6 +938,13 @@ export function openOrFocusHub(): BrowserWindow {
       app.quit();
     }
   });
+
+  hubWindow.on('show', () => setImmediate(bumpQuickDockToTop));
+  hubWindow.on('hide', () => setImmediate(bumpQuickDockToTop));
+  hubWindow.on('minimize', () => setImmediate(bumpQuickDockToTop));
+  hubWindow.on('restore', () => setImmediate(bumpQuickDockToTop));
+  hubWindow.on('focus', () => setImmediate(bumpQuickDockToTop));
+  hubWindow.on('blur', () => setImmediate(bumpQuickDockToTop));
 
   hubWindow.on('closed', () => {
     hubWindow = null;
@@ -598,7 +1035,13 @@ export function openOrUpdateNoteWindow(note: StickyNote, focusWindow = false): B
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.setOpacity(Math.max(0.35, Math.min(1, note.opacity || 1)));
 
+  win.on('show', () => setImmediate(bumpQuickDockToTop));
+  win.on('restore', () => setImmediate(bumpQuickDockToTop));
+  win.on('focus', () => setImmediate(bumpQuickDockToTop));
+  win.on('blur', () => setImmediate(bumpQuickDockToTop));
+
   win.on('minimize', () => {
+    setImmediate(bumpQuickDockToTop);
     const latest = appState.notes.find((n) => n.id === note.id);
     if (latest?.alwaysOnTop) {
       setImmediate(() => {
@@ -838,15 +1281,43 @@ function configurePeriodicSync(): void {
 function rebuildTrayMenu(): void {
   if (!tray) return;
   const pinnedCount = appState.notes.filter((n) => !n.archived && n.isPinnedToDesktop).length;
+  const newNoteLabel = formatShortcutLabel(appState.settings.newNoteShortcut);
+  const openHubLabel = formatShortcutLabel(appState.settings.openHubShortcut);
 
   const contextMenu = Menu.buildFromTemplate([
     {
-      label: '➕ New Floating Sticky Note (Ctrl+Shift+N)',
-      click: () => createNewStickyNote(undefined, true),
+      label:
+        newNoteLabel !== 'Off'
+          ? `➕ New Floating Sticky Note (${newNoteLabel})`
+          : '➕ New Floating Sticky Note',
+      click: () => {
+        const topic = pickTopicForHotkey();
+        createNewStickyNote(
+          topic ? { topicId: topic.id, color: topic.color } : undefined,
+          true
+        );
+      },
     },
     {
-      label: '🗂️ Open Corkboard Hub (Ctrl+Shift+H)',
+      label:
+        openHubLabel !== 'Off'
+          ? `🗂️ Open Corkboard Hub (${openHubLabel})`
+          : '🗂️ Open Corkboard Hub',
       click: () => openOrFocusHub(),
+    },
+    {
+      label: '📌 Right-Side Taskbar Quick-Dock',
+      type: 'checkbox',
+      checked: !!appState.settings.quickDockEnabled,
+      click: (item) => {
+        appState.settings = {
+          ...appState.settings,
+          quickDockEnabled: item.checked,
+        };
+        persistState();
+        syncQuickDockWithSetting();
+        broadcastState();
+      },
     },
     { type: 'separator' },
     {
@@ -945,9 +1416,76 @@ function registerIpcHandlers(): void {
       applyWindowsStartupSetting(partial.launchAtStartup);
     }
 
+    if (partial.newNoteShortcut !== undefined || partial.openHubShortcut !== undefined) {
+      registerGlobalShortcuts();
+    }
+
+    if (partial.quickDockEnabled !== undefined) {
+      syncQuickDockWithSetting();
+    }
+
     persistState();
     broadcastState();
     return appState;
+  });
+
+  ipcMain.handle('shortcuts:setPaused', (_e, paused: boolean) => {
+    shortcutsPaused = !!paused;
+    registerGlobalShortcuts();
+  });
+
+  ipcMain.handle('shortcuts:getStatus', () => shortcutStatus);
+
+  ipcMain.handle('quickDock:setMode', (_e, mode: QuickDockMode, dotCount?: number) => {
+    setQuickDockMode(mode, dotCount);
+  });
+
+  ipcMain.handle('quickDock:contextMenu', () => {
+    const targetWin = quickDockWindow && !quickDockWindow.isDestroyed() ? quickDockWindow : undefined;
+    const menu = Menu.buildFromTemplate([
+      {
+        label: 'Open Corkboard Hub',
+        click: () => openOrFocusHub(),
+      },
+      {
+        label: 'New Floating Note',
+        click: () => {
+          const topic = pickTopicForHotkey();
+          createNewStickyNote(
+            topic ? { topicId: topic.id, color: topic.color } : undefined,
+            true
+          );
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Snap Next to System Tray (^)',
+        click: () => {
+          refreshWindowsTaskbarMetrics();
+        },
+      },
+      {
+        label: 'Hide Taskbar Quick-Dock',
+        click: () => {
+          appState.settings = {
+            ...appState.settings,
+            quickDockEnabled: false,
+          };
+          persistState();
+          syncQuickDockWithSetting();
+          broadcastState();
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit Stick-It',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    menu.popup({ window: targetWin });
   });
 
   ipcMain.handle('note:applyColor', (_e, noteId: string, colorId: string, topicId?: string) => {
@@ -1463,14 +2001,38 @@ if (!gotSingleInstanceLock) {
     setupTray();
     openOrFocusHub();
     syncFloatingWindowsWithState();
+    syncQuickDockWithSetting();
     configurePeriodicSync();
+    registerGlobalShortcuts();
 
-    globalShortcut.register('CommandOrControl+Shift+N', () => {
-      createNewStickyNote(undefined, true);
+    screen.on('display-metrics-changed', () => {
+      repositionQuickDock();
+      refreshWindowsTaskbarMetrics();
     });
-    globalShortcut.register('CommandOrControl+Shift+H', () => {
-      openOrFocusHub();
+    screen.on('display-added', () => {
+      repositionQuickDock();
+      refreshWindowsTaskbarMetrics();
     });
+    screen.on('display-removed', () => {
+      repositionQuickDock();
+      refreshWindowsTaskbarMetrics();
+    });
+
+    powerMonitor.on('suspend', () => {
+      stopDockTopmostKeepAlive();
+    });
+    powerMonitor.on('lock-screen', () => {
+      stopDockTopmostKeepAlive();
+    });
+    const resumeDock = () => {
+      if (quickDockWindow && !quickDockWindow.isDestroyed()) {
+        quickDockWindow.setAlwaysOnTop(true, 'screen-saver', 1);
+        quickDockWindow.moveTop();
+        startDockTopmostKeepAlive();
+      }
+    };
+    powerMonitor.on('resume', resumeDock);
+    powerMonitor.on('unlock-screen', resumeDock);
   });
 }
 

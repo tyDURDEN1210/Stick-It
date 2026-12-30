@@ -5,6 +5,7 @@ node_modules/
 dist/
 dist-electron/
 release/
+screenshots/
 
 # Local env & secrets
 .env

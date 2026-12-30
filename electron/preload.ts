@@ -6,6 +6,7 @@ import {
   ElectronAPI,
   NoteBounds,
   NotionSettings,
+  QuickDockMode,
   StickyNote,
   Topic,
 } from '../src/types';
@@ -49,6 +50,19 @@ const api: ElectronAPI = {
   checkForUpdates: () => ipcRenderer.invoke('app:checkForUpdates'),
   exportBackup: () => ipcRenderer.invoke('backup:export'),
   importBackup: () => ipcRenderer.invoke('backup:import'),
+  // Global Hotkeys & Right-Side Taskbar Quick-Dock
+  setShortcutsPaused: (paused: boolean) => ipcRenderer.invoke('shortcuts:setPaused', paused),
+  getShortcutStatus: () => ipcRenderer.invoke('shortcuts:getStatus'),
+  setQuickDockMode: (mode: QuickDockMode, dotCount?: number) =>
+    ipcRenderer.invoke('quickDock:setMode', mode, dotCount),
+  showQuickDockContextMenu: () => ipcRenderer.invoke('quickDock:contextMenu'),
+  onQuickDockForceCollapse: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('quickDock:forceCollapse', listener);
+    return () => {
+      ipcRenderer.removeListener('quickDock:forceCollapse', listener);
+    };
+  },
   // Notion Sync & OAuth
   saveNotionSettings: (settings: Partial<NotionSettings>) =>
     ipcRenderer.invoke('notion:saveSettings', settings),

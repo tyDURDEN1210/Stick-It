@@ -6,6 +6,7 @@ import {
 } from './constants/themes';
 import { HubBoard } from './components/HubBoard';
 import { NoteStylePanel } from './components/NoteStylePanel';
+import { QuickDock } from './components/QuickDock';
 import { StickyNoteCard } from './components/StickyNoteCard';
 import { bridge } from './services/bridge';
 import { AppStateData, StickyNote } from './types';
@@ -13,10 +14,14 @@ import { AppStateData, StickyNote } from './types';
 type ParsedRoute =
   | { view: 'hub' }
   | { view: 'note'; noteId: string }
-  | { view: 'style'; noteId: string };
+  | { view: 'style'; noteId: string }
+  | { view: 'dock' };
 
 function parseRoute(hash: string): ParsedRoute {
   const cleaned = hash.replace(/^#/, '') || '/hub';
+  if (cleaned === '/dock') {
+    return { view: 'dock' };
+  }
   const noteMatch = cleaned.match(/^\/note\/(.+)$/);
   if (noteMatch && noteMatch[1]) {
     return { view: 'note', noteId: decodeURIComponent(noteMatch[1]) };
@@ -67,6 +72,10 @@ export const App: React.FC = () => {
     settings.cursorStyle !== 'system' ? `cursor-theme-${settings.cursorStyle}` : '';
   const colorList =
     state.colors && state.colors.length > 0 ? state.colors : DEFAULT_COLOR_SPECS;
+
+  if (route.view === 'dock') {
+    return <QuickDock state={state} onStateChange={setState} />;
+  }
 
   if (route.view === 'style') {
     const targetNote = state.notes.find((n) => n.id === route.noteId);

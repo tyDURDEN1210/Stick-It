@@ -111,11 +111,22 @@ export interface AppSettings {
   keepNotesOnHubClose: boolean;
   corkboardTilt: boolean;
   launchAtStartup: boolean;
+  newNoteShortcut: string;
+  openHubShortcut: string;
+  hotkeyTopicId?: string;
+  quickDockEnabled: boolean;
   defaultFont: FontStyleId;
   defaultFontSize: number;
   defaultTape: TapeStyleId;
   defaultTexture: PaperTextureId;
   defaultOpacity: number;
+}
+
+export type QuickDockMode = 'collapsed' | 'expanded' | 'creating';
+
+export interface ShortcutRegistrationStatus {
+  newNote: { accelerator: string; ok: boolean; error?: string };
+  openHub: { accelerator: string; ok: boolean; error?: string };
 }
 
 export type NotionSyncMode = 'category-notebook' | 'per-note';
@@ -195,6 +206,12 @@ export interface ElectronAPI {
   checkForUpdates: () => Promise<UpdateCheckResult>;
   exportBackup: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   importBackup: () => Promise<{ ok: boolean; state?: AppStateData; error?: string }>;
+  // Global Hotkeys & Right-Side Taskbar Quick-Dock
+  setShortcutsPaused: (paused: boolean) => Promise<void>;
+  getShortcutStatus: () => Promise<ShortcutRegistrationStatus>;
+  setQuickDockMode: (mode: QuickDockMode, dotCount?: number) => Promise<void>;
+  showQuickDockContextMenu: () => Promise<void>;
+  onQuickDockForceCollapse: (callback: () => void) => () => void;
   // Notion Sync & OAuth
   saveNotionSettings: (settings: Partial<NotionSettings>) => Promise<AppStateData>;
   startNotionOAuth: (config?: {

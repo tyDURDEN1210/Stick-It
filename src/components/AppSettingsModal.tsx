@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Download,
   HardDriveDownload,
+  Keyboard,
   MousePointer2,
   Pin,
   RefreshCw,
+  RotateCcw,
   Sliders,
   Sparkles,
   Upload,
@@ -15,16 +17,25 @@ import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_FONT_SIZE,
   FONT_STYLES,
+  formatShortcutLabel,
   MAX_FONT_SIZE,
   MIN_FONT_SIZE,
   PAPER_TEXTURES,
   TAPE_STYLES,
 } from '../constants/themes';
 import { bridge } from '../services/bridge';
-import { AppSettings, AppStateData, CursorStyleId, UpdateCheckResult } from '../types';
+import {
+  AppSettings,
+  AppStateData,
+  CursorStyleId,
+  ShortcutRegistrationStatus,
+  Topic,
+  UpdateCheckResult,
+} from '../types';
 
 interface AppSettingsModalProps {
   settings: AppSettings;
+  topics: Topic[];
   onClose: () => void;
   onStateChange: (next: AppStateData) => void;
 }
@@ -110,8 +121,217 @@ const ToggleRow: React.FC<ToggleRowProps> = ({ title, description, checked, onCh
   </label>
 );
 
+function keyEventToAccelerator(e: React.KeyboardEvent): string | null {
+  const code = e.code;
+  const ignoreCodes = new Set([
+    'ControlLeft',
+    'ControlRight',
+    'ShiftLeft',
+    'ShiftRight',
+    'AltLeft',
+    'AltRight',
+    'MetaLeft',
+    'MetaRight',
+  ]);
+  if (ignoreCodes.has(code)) return null;
+
+  let keyName: string | null = null;
+  if (/^Key[A-Z]$/.test(code)) {
+    keyName = code.slice(3);
+  } else if (/^Digit[0-9]$/.test(code)) {
+    keyName = code.slice(5);
+  } else if (/^F([1-9]|1[0-2])$/.test(code)) {
+    keyName = code;
+  } else if (code === 'Space') {
+    keyName = 'Space';
+  } else if (code === 'ArrowUp') {
+    keyName = 'Up';
+  } else if (code === 'ArrowDown') {
+    keyName = 'Down';
+  } else if (code === 'ArrowLeft') {
+    keyName = 'Left';
+  } else if (code === 'ArrowRight') {
+    keyName = 'Right';
+  } else {
+    const map: Record<string, string> = {
+      Minus: '-',
+      Equal: '=',
+      BracketLeft: '[',
+      BracketRight: ']',
+      Backslash: '\\',
+      Semicolon: ';',
+      Quote: "'",
+      Backquote: '`',
+      Comma: ',',
+      Period: '.',
+      Slash: '/',
+      Tab: 'Tab',
+      Enter: 'Enter',
+      Backspace: 'Backspace',
+      Insert: 'Insert',
+      Delete: 'Delete',
+      Home: 'Home',
+      End: 'End',
+      PageUp: 'PageUp',
+      PageDown: 'PageDown',
+    };
+    keyName = map[code] || null;
+  }
+
+  if (!keyName) return null;
+
+  const mods: string[] = [];
+  if (e.ctrlKey || e.metaKey) mods.push('CommandOrControl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+
+  const isFunctionKey = /^F([1-9]|1[0-2])$/.test(keyName);
+  if (mods.length === 0 && !isFunctionKey) {
+    return null;
+  }
+
+  return [...mods, keyName].join('+');
+}
+
+interface HotkeyRecorderRowProps {
+  title: string;
+  description: string;
+  value: string;
+  defaultValue: string;
+  otherValue: string;
+  status?: { accelerator: string; ok: boolean; error?: string };
+  recording: boolean;
+  onStartRecord: () => void;
+  onStopRecord: () => void;
+  onSave: (nextAccelerator: string) => void;
+}
+
+const HotkeyRecorderRow: React.FC<HotkeyRecorderRowProps> = ({
+  title,
+  description,
+  value,
+  defaultValue,
+  otherValue,
+  status,
+  recording,
+  onStartRecord,
+  onStopRecord,
+  onSave,
+}) => {
+  const [hint, setHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!recording) {
+      setHint(null);
+    }
+  }, [recording]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!recording) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (e.key === 'Escape') {
+      onStopRecord();
+      return;
+    }
+
+    const accel = keyEventToAccelerator(e);
+    if (!accel) {
+      setHint('Hold Ctrl, Alt, or Shift + a key (or press F1–F12). Esc to cancel.');
+      return;
+    }
+    if (otherValue && accel.toLowerCase() === otherValue.toLowerCase()) {
+      setHint('Already assigned to the other hotkey. Pick a different combo.');
+      return;
+    }
+    setHint(null);
+    onSave(accel);
+    onStopRecord();
+  };
+
+  const hasConflict = !!value && status && status.accelerator === value && !status.ok;
+
+  return (
+    <div className="rounded-xl bg-white/[0.04] border border-white/10 px-3.5 py-2.5 space-y-1.5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-stone-100">{title}</span>
+            {value && !recording && (
+              <span
+                className={`text-[9.5px] px-1.5 py-0.5 rounded-full font-medium ${
+                  hasConflict
+                    ? 'bg-rose-500/20 text-rose-300 border border-rose-400/30'
+                    : 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/25'
+                }`}
+              >
+                {hasConflict ? 'Conflict' : 'Active'}
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-stone-400 leading-snug">{description}</div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            tabIndex={0}
+            onClick={() => (recording ? onStopRecord() : onStartRecord())}
+            onKeyDown={handleKeyDown}
+            onBlur={() => {
+              if (recording) onStopRecord();
+            }}
+            className={`px-2.5 py-1 rounded-lg font-mono text-[11px] border transition-all cursor-pointer min-w-[96px] text-center ${
+              recording
+                ? 'bg-amber-400/20 border-amber-300 text-amber-100 ring-2 ring-amber-300/35'
+                : 'bg-stone-950 border-white/15 hover:border-amber-300/50 text-stone-100'
+            }`}
+          >
+            {recording ? 'Press keys…' : formatShortcutLabel(value)}
+          </button>
+
+          {value !== defaultValue && (
+            <button
+              type="button"
+              title={`Reset to ${formatShortcutLabel(defaultValue)}`}
+              onClick={() => {
+                onStopRecord();
+                onSave(defaultValue);
+              }}
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-stone-400 hover:text-stone-100 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+          )}
+
+          {value && (
+            <button
+              type="button"
+              title="Disable hotkey"
+              onClick={() => {
+                onStopRecord();
+                onSave('');
+              }}
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-stone-400 hover:text-rose-200 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {hint && <div className="text-[10.5px] text-amber-200/90">{hint}</div>}
+      {!hint && hasConflict && status?.error && (
+        <div className="text-[10.5px] text-rose-300">{status.error}</div>
+      )}
+    </div>
+  );
+};
+
 export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   settings,
+  topics,
   onClose,
   onStateChange,
 }) => {
@@ -119,10 +339,33 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const [backupMsg, setBackupMsg] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [recordingField, setRecordingField] = useState<'newNote' | 'openHub' | null>(null);
+  const [shortcutStatus, setShortcutStatus] = useState<ShortcutRegistrationStatus | null>(null);
+
+  useEffect(() => {
+    bridge.getShortcutStatus().then(setShortcutStatus).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    bridge.setShortcutsPaused(recordingField !== null).catch(() => {});
+    if (recordingField === null) {
+      bridge.getShortcutStatus().then(setShortcutStatus).catch(() => {});
+    }
+  }, [recordingField]);
+
+  useEffect(() => {
+    return () => {
+      bridge.setShortcutsPaused(false).catch(() => {});
+    };
+  }, []);
 
   const updateSetting = async (patch: Partial<AppSettings>) => {
     const next = await bridge.saveAppSettings(patch);
     onStateChange(next);
+    if (patch.newNoteShortcut !== undefined || patch.openHubShortcut !== undefined) {
+      const status = await bridge.getShortcutStatus();
+      setShortcutStatus(status);
+    }
   };
 
   const handleExportBackup = async () => {
@@ -184,7 +427,71 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
 
         {/* Scrollable Content */}
         <div className="p-5 space-y-6 overflow-y-auto note-scroll text-xs">
-          {/* 1. Hand-Drawn Cursor Design */}
+          {/* 1. Quick Launch, Taskbar Dock & Global Hotkeys */}
+          <section className="space-y-2.5">
+            <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-amber-300/90 font-semibold">
+              <Keyboard className="w-3.5 h-3.5" />
+              <span>Quick Launch &amp; Hotkeys</span>
+            </div>
+
+            <div className="space-y-2">
+              <ToggleRow
+                title="Pin Quick-Dock on right side of taskbar"
+                description="Hover the corner Stick-It dot to spawn color dots for every category plus a + button for new categories"
+                checked={!!s.quickDockEnabled}
+                onChange={(val) => updateSetting({ quickDockEnabled: val })}
+              />
+
+              <HotkeyRecorderRow
+                title="New Floating Note Hotkey"
+                description="Instantly opens a new sticky note on top from anywhere on Windows"
+                value={s.newNoteShortcut ?? DEFAULT_APP_SETTINGS.newNoteShortcut}
+                defaultValue={DEFAULT_APP_SETTINGS.newNoteShortcut}
+                otherValue={s.openHubShortcut ?? ''}
+                status={shortcutStatus?.newNote}
+                recording={recordingField === 'newNote'}
+                onStartRecord={() => setRecordingField('newNote')}
+                onStopRecord={() => setRecordingField(null)}
+                onSave={(accel) => updateSetting({ newNoteShortcut: accel })}
+              />
+
+              <HotkeyRecorderRow
+                title="Open Corkboard Hub Hotkey"
+                description="Brings the main Stick-It board to the front from any app"
+                value={s.openHubShortcut ?? DEFAULT_APP_SETTINGS.openHubShortcut}
+                defaultValue={DEFAULT_APP_SETTINGS.openHubShortcut}
+                otherValue={s.newNoteShortcut ?? ''}
+                status={shortcutStatus?.openHub}
+                recording={recordingField === 'openHub'}
+                onStartRecord={() => setRecordingField('openHub')}
+                onStopRecord={() => setRecordingField(null)}
+                onSave={(accel) => updateSetting({ openHubShortcut: accel })}
+              />
+
+              <div className="flex items-center justify-between gap-4 rounded-xl bg-white/[0.04] border border-white/10 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-stone-100">Hotkey Default Category</div>
+                  <div className="text-[11px] text-stone-400">
+                    Which color/category opens when you press your new note hotkey
+                  </div>
+                </div>
+                <select
+                  value={s.hotkeyTopicId || ''}
+                  onChange={(e) => updateSetting({ hotkeyTopicId: e.target.value })}
+                  className="rounded-lg bg-stone-950 border border-white/15 px-2.5 py-1.5 text-xs text-stone-100 max-w-[180px] cursor-pointer"
+                >
+                  <option value="">Last Used Category</option>
+                  {topics.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.emoji} {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Hand-Drawn Cursor Design */}
           <section className="space-y-2.5">
             <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-amber-300/90 font-semibold">
               <Sparkles className="w-3.5 h-3.5" />
@@ -445,7 +752,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   <div className="text-xs font-medium text-stone-100">
                     Software Version{' '}
                     <span className="font-mono text-stone-400">
-                      v{updateInfo?.currentVersion || '1.1.0'}
+                      v{updateInfo?.currentVersion || '1.2.0'}
                     </span>
                   </div>
                   <div className="text-[11px] text-stone-400">

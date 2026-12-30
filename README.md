@@ -13,7 +13,9 @@
   - Floating frameless transparent sticky notes stay **Always-on-Top** (never minimize when clicking elsewhere) — or switch to **On-Demand** mode in Preferences.
   - **8-Edge & 4-Corner Resizing** with **per-color remembered dimensions**: each color remembers the last size you gave it.
   - **External Side Style Studio:** Opening the color & font studio docks a companion panel *next* to your sticky note so your note text stays 100% uncovered while previewing styles.
-  - **Roll-Up Shade Mode** (`^`), **Central Corkboard & Topic Kanban Hub**, System Tray controller, and global shortcuts (`Ctrl+Shift+N` new note, `Ctrl+Shift+H` open Hub).
+  - **Roll-Up Shade Mode** (`^`), **Central Corkboard & Topic Kanban Hub**, and **System Tray** controller.
+  - **Right-Side Taskbar Quick-Dock:** Native Windows 11 taskbar icon beside the `^` tray arrow — hover for a smooth spring popup with compact macOS-sized color dots for every category plus a **`+`** button to create a new category (with optional custom color) and open a note instantly.
+  - **Customizable Global Hotkeys:** Built-in live key recorder in **Settings → Quick Launch & Hotkeys** (defaults: `Ctrl+Shift+N` new note, `Ctrl+Shift+H` open Hub) with conflict detection, Reset/Disable controls, and default category selection.
 - **Notion Block Editor & Two-Way Notion Sync**
   - Type `/` (or Markdown triggers `# `, `## `, `[] `, `- `, `1. `, `> `, `" `, ```` ``` ````, `---`) for Headings, To-do checklists, Bulleted/Numbered lists, collapsible Toggles, Callouts, Quotes, Code snippets, and Dividers.
   - Sync sticky notes, blocks, checklists, and color-coded topics two ways with any Notion database or page.
@@ -24,8 +26,8 @@
 
 Grab the latest Windows release from the **[Releases](https://github.com/tyDURDEN1210/Stick-It/releases/latest)** tab:
 
-- **`Stick-It-Setup-1.1.0.exe`** — Standard Windows Installer (adds Desktop & Start Menu shortcuts).
-- **`Stick-It-Portable-1.1.0.exe`** — Zero-install single-file Portable app (download and double-click anywhere).
+- **`Stick-It-Setup-1.2.0.exe`** — Standard Windows Installer (adds Desktop & Start Menu shortcuts).
+- **`Stick-It-Portable-1.2.0.exe`** — Zero-install single-file Portable app (download and double-click anywhere).
 
 > **Note on Windows SmartScreen:** Because Stick-It is a free open-source community app without a commercial Authenticode certificate, Windows may display *"Windows protected your PC"* on first launch. Click **More info → Run anyway** to open it.
 

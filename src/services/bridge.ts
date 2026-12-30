@@ -198,7 +198,7 @@ const fallbackAPI: ElectronAPI = {
   },
   checkForUpdates: async () => ({
     available: false,
-    currentVersion: '1.1.0',
+    currentVersion: '1.2.0',
   }),
   exportBackup: async () => ({
     ok: false,
@@ -208,6 +208,14 @@ const fallbackAPI: ElectronAPI = {
     ok: false,
     error: 'Backup import requires the Stick-It desktop app.',
   }),
+  setShortcutsPaused: async () => {},
+  getShortcutStatus: async () => ({
+    newNote: { accelerator: browserState.settings.newNoteShortcut, ok: true },
+    openHub: { accelerator: browserState.settings.openHubShortcut, ok: true },
+  }),
+  setQuickDockMode: async () => {},
+  showQuickDockContextMenu: async () => {},
+  onQuickDockForceCollapse: () => () => {},
   saveNotionSettings: async (partial: Partial<NotionSettings>) =>
     saveBrowserState({ ...browserState, notion: { ...browserState.notion, ...partial } }),
   startNotionOAuth: async () => ({
